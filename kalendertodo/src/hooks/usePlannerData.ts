@@ -76,8 +76,13 @@ export function usePlannerData() {
 
   const validateEmailAccess = useCallback(async (candidateUser: User | null): Promise<User | null> => {
     if (!candidateUser) return null;
+    const normalizeEmail = (email: string) =>
+      email.trim().toLowerCase().replace(/@googlemail\.com$/, '@gmail.com');
     const userEmail = (candidateUser.email || '').trim().toLowerCase();
-    if (ALLOWED_EMAIL && userEmail !== ALLOWED_EMAIL) {
+    const allowedList = ALLOWED_EMAIL.split(',')
+      .map((s) => normalizeEmail(s))
+      .filter(Boolean);
+    if (allowedList.length > 0 && !allowedList.includes(normalizeEmail(userEmail))) {
       await supabase?.auth.signOut();
       setAuthError(
         `Zugriff während der Testphase auf ${ALLOWED_EMAIL} beschränkt (angemeldet als ${userEmail || 'unbekannt'}).`
