@@ -74,8 +74,8 @@ export function usePlannerData() {
   const [dataError, setDataError] = useState<string | null>(null);
   const [data, setData] = useState<PlannerDataState>(EMPTY_DATA);
 
-  const validateEmailAccess = useCallback(async (candidateUser: User | null): Promise<User | null> => {
-    if (!candidateUser) return null;
+  const isEmailAllowed = useCallback((candidateUser: User | null): {allowed: boolean; email: string} => {
+    if (!candidateUser) return {allowed: false, email: ''};
     const normalizeEmail = (email: string) =>
       email.trim().toLowerCase().replace(/@googlemail\.com$/, '@gmail.com');
     const userEmail = (candidateUser.email || '').trim().toLowerCase();
@@ -83,14 +83,9 @@ export function usePlannerData() {
       .map((s) => normalizeEmail(s))
       .filter(Boolean);
     if (allowedList.length > 0 && !allowedList.includes(normalizeEmail(userEmail))) {
-      await supabase?.auth.signOut();
-      setAuthError(
-        `Zugriff während der Testphase auf ${ALLOWED_EMAIL} beschränkt (angemeldet als ${userEmail || 'unbekannt'}).`
-      );
-      return null;
+      return {allowed: false, email: userEmail};
     }
-    setAuthError(null);
-    return candidateUser;
+    return {allowed: true, email: userEmail};
   }, []);
 
   useEffect(() => {
@@ -100,27 +95,60 @@ export function usePlannerData() {
     }
 
     let active = true;
+    let settledByListener = false;
 
-    supabase.auth.getSession().then(async ({data: sessionData, error}) => {
+    const applySessionUser = (candidate: User | null) => {
+      if (!active) return;
+      if (!candidate) {
+        setUser(null);
+        setAuthLoading(false);
+        return;
+      }
+      const check = isEmailAllowed(candidate);
+      if (!check.allowed) {
+        setUser(null);
+        setAuthError(
+          `Zugriff während der Testphase auf ${ALLOWED_EMAIL} beschränkt (angemeldet als ${check.email || 'unbekannt'}).`
+        );
+        setAuthLoading(false);
+        // Sign out outside the synchronous auth listener lock
+        setTimeout(() => {
+          void supabase?.auth.signOut();
+        }, 0);
+        return;
+      }
+      setAuthError(null);
+      setUser(candidate);
+      setAuthLoading(false);
+    };
+
+    const {data: sub} = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === 'SIGNED_OUT') {
+        settledByListener = true;
+        applySessionUser(null);
+        return;
+      }
+      if (session?.user) {
+        settledByListener = true;
+        applySessionUser(session.user);
+      } else if (event === 'INITIAL_SESSION') {
+        // Wait for getSession() before treating INITIAL_SESSION(null) as logged out
+        // in case OAuth hash exchange is still completing.
+      }
+    });
+
+    supabase.auth.getSession().then(({data: sessionData, error}) => {
       if (!active) return;
       if (error) {
         setAuthError(error.message);
         setAuthLoading(false);
         return;
       }
-      const checked = await validateEmailAccess(sessionData.session?.user ?? null);
-      if (active) {
-        setUser(checked);
-        setAuthLoading(false);
-      }
-    });
-
-    const {data: sub} = supabase.auth.onAuthStateChange(async (_event, session) => {
-      if (!active) return;
-      const checked = await validateEmailAccess(session?.user ?? null);
-      if (active) {
-        setUser(checked);
-        setAuthLoading(false);
+      if (sessionData.session?.user) {
+        applySessionUser(sessionData.session.user);
+      } else if (!settledByListener) {
+        applySessionUser(null);
       }
     });
 
@@ -128,7 +156,7 @@ export function usePlannerData() {
       active = false;
       sub.subscription.unsubscribe();
     };
-  }, [validateEmailAccess]);
+  }, [isEmailAllowed]);
 
   const refreshAll = useCallback(async () => {
     if (!supabase || !user) return;
@@ -169,7 +197,10 @@ export function usePlannerData() {
         attachments: (attRes.data || []) as AttachmentItem[],
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Daten konnten nicht geladen werden.';
+      const msg =
+        err && typeof err === 'object' && 'message' in err && typeof (err as {message: unknown}).message === 'string'
+          ? (err as {message: string}).message
+          : 'Daten konnten nicht geladen werden.';
       setDataError(msg);
     } finally {
       setDataLoading(false);
