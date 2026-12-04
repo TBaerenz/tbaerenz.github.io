@@ -1,0 +1,103 @@
+﻿Hier ist jetzt unser kompletter Planungs-Bauplan für deine App, bevor wir auch
+nur eine Zeile Code schreiben. Schau einmal drüber, ob wir jedes Detail aus
+deinem Kopf richtig getroffen haben:
+
+
+1. Wie die Daten aufgebaut sind (Supabase-Modell)
+
+
+  - Kategorien: Name (z. B. Uni, Arbeit) + Hauptfarbe (aus dem Farbenrad). Die
+    hellere Farbe für To-Dos und Anhänge wird automatisch im Frontend berechnet.
+  - Termine (Events): Titel, Start/Ende, Kategorie oder manuell gewählte
+    Einzelfarbe vom Farbenrad, plus optionale Wiederholungsregel (und Ausnahmen,
+    falls ein einzelner Termin einer Serie verschoben/gelöscht wird).
+  - Unterbereiche: Beliebig viele (oder 0) pro Termin, jeweils mit Titel und
+    optionalen eigenen Uhrzeiten.
+  - To-Dos: Titel, Sortierung, optionale Wiederholungsregel – hängen entweder an
+    einem Termin oder direkt an einem Datum (lose Tages-To-Dos).
+  - Erledigungs-Verlauf (todo_completions): Speichert getrennt vom To-Do selbst,
+    an welchem konkreten Datum ein To-Do abgehakt wurde. Dadurch gilt: Diese
+    Woche abgehakt = nächste Woche wieder offen!
+  - Anhänge: Entweder ein Web-Link (URL) oder ein Dokument (Referenz auf die
+    private Datei in Supabase Storage).
+
+
+2. Die Ansichten & Bedienung im Überblick
+
+
+A) Wochenansicht (Standard am Laptop)
+
+
+  - Spalten Mo–So mit Stundenraster.
+  - Lose Tages-To-Dos: Erscheinen kompakt im Kopf/Rand des jeweiligen Tages
+    (kleines Symbol + Anzahl).
+  - Überlappende Termine: Werden versetzt übereinander dargestellt (z. B. ~70 %
+    Breite), sodass der darunterliegende Termin sichtbar und anklickbar bleibt.
+  - Tabs am rechten Rand der Termine: Für jedes angehängte To-Do/Dokument ein
+    kleines Plättchen (bei vielen leicht übereinandergeschoben).
+  - Klick-Verhalten:
+      - Klick auf Tab-Plättchen → Klappt genau dieses Element als Box über den
+        anderen Wochentagen aus, ohne die Wochenansicht zu verlassen.
+      - Klick auf Termin oder Tag → Öffnet die Tagesansicht.
+  - Bearbeiten: Klick & Ziehen im Raster (neu aufziehen), Drag & Drop
+    (verschieben), unteren Rand ziehen (Länge ändern), +-Button (Modal für
+    manuelle Eingabe), Zahnrad am Termin (Wiederholungen).
+
+
+B) Tagesansicht (Standard am Handy & Detailansicht am Laptop)
+
+
+  - Zeigt immer den kompletten Tag auf der Zeitachse inkl. loser Tages-To-Dos.
+  - Desktop & Handy-Querformat:
+      - Alle To-Dos & Anhänge der Termine sind standardmäßig ausgeklappt (in
+        einer helleren Version der Terminfarbe) – jede schmale Box ist ein
+        einzelnes Element.
+      - Werden viele To-Dos nach unten geschoben, bleiben sie über
+        Verbindungslinien mit ihrem Termin verknüpft.
+      - Klick auf einen Termin: Die To-Dos verschieben/ordnen sich so, dass alle
+        To-Dos dieses Termins sofort sichtbar sind.
+      - Klick auf die kleinen Tabs am Terminrand klappt einzelne Elemente auch
+        hier bei Bedarf wieder ein.
+  - Handy-Hochformat:
+      - Kompakte Zeitleiste; Klick auf die Tabs am rechten Rand eines Termins
+        blendet nur die To-Dos/Anhänge dieses Termins als Overlay über dem Rest
+        der App ein.
+
+
+C) Tages-To-Do-Listen-Modus (per Button überall umschaltbar)
+
+
+  - Reine, übersichtliche Checkliste aller To-Dos des Tages (terminbezogene +
+    lose).
+  - Jedes To-Do zeigt eine kleine farbliche Markierung + Termin-Titel (bzw.
+    „Tages-To-Do“), damit du unterwegs sofort weißt, wozu es gehört.
+
+
+D) Settings
+
+
+  - Zuordnung von Kategorien ↔ Farben über ein Farbenrad (diese erscheinen beim
+    Erstellen eines Termins zuerst als Vorschläge, während das Farbenrad für
+    Ad-hoc-Farben ebenfalls direkt verfügbar bleibt).
+
+
+3. Unser Schritt-für-Schritt-Fahrplan (Meilensteine)
+
+
+1.  Phase 1 – Fundament & Login: React-Projekt (Vite) + automatisches
+    GitHub-Pages-Deployment einrichten, Supabase-Projekt anlegen, Google-Login +
+    privaten Zugriffsschutz aktivieren.
+2.  Phase 2 – Datenbank & Grundgerüst: Tabellen & Storage-Bucket in Supabase
+    anlegen, Navigation (Woche / Tag / Listen-Modus / Settings) und
+    Responsive-Logik (Handy startet in Tagesansicht, Quer-/Hochformat).
+3.  Phase 3 – Termine & Timeblocking: Kategorien + Farbenrad in Settings,
+    Termine erstellen (+-Modal + Aufziehen im Raster), Drag & Drop, Resizing,
+    überlappende 70-%-Termine, Unterbereiche.
+4.  Phase 4 – To-Dos, Anhänge & Linien-Magie: Lose & gebundene To-Dos,
+    Datei-Upload in Supabase Storage & Links, Wochenansicht-Popout-Tabs,
+    Tagesansicht mit helleren Boxen + Verbindungslinien + Klick-Fokus,
+    Hochformat-Overlay & Listen-Modus.
+5.  Phase 5 – Wiederholungen & App-Feeling: Zahnrad-Wiederholungen (Termine,
+    Termin-To-Dos, lose To-Dos) mit datumsspezifischem Abhaken +
+    PWA-Konfiguration (damit du es dir auf dem Handy wie eine App auf den
+    Startbildschirm legen kannst).

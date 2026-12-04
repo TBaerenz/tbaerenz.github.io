@@ -1,0 +1,85 @@
+name: Deploy KalenderToDo to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies in kalendertodo/
+        working-directory: ./kalendertodo
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Determine GitHub Pages base path
+        id: basepath
+        shell: bash
+        run: |
+          if [ "${{ github.event.repository.name }}" = "${{ github.repository_owner }}.github.io" ]; then
+            echo "value=/kalendertodo/" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=/${{ github.event.repository.name }}/kalendertodo/" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build production bundle
+        working-directory: ./kalendertodo
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_ALLOWED_EMAIL: ${{ secrets.VITE_ALLOWED_EMAIL }}
+          VITE_BASE_PATH: ${{ steps.basepath.outputs.value }}
+        run: npm run build
+
+      - name: Assemble GitHub Pages site with /kalendertodo/ subfolder
+        shell: bash
+        run: |
+          mkdir -p _site/kalendertodo
+          shopt -s nullglob
+          for item in *; do
+            if [ "$item" != ".git" ] && [ "$item" != ".github" ] && [ "$item" != "kalendertodo" ] && [ "$item" != "_site" ]; then
+              cp -r "$item" _site/
+            fi
+          done
+          cp -r kalendertodo/dist/. _site/kalendertodo/
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./_site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

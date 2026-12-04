@@ -1,0 +1,409 @@
+import React, {useEffect, useMemo, useState} from 'react';
+import {
+  CalendarDays,
+  CalendarRange,
+  CheckSquare,
+  Plus,
+  Settings,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {AuthGate} from './components/AuthGate';
+import {DayView} from './components/DayView';
+import {EventModal} from './components/EventModal';
+import {PWAInstallButton} from './components/PWAInstallButton';
+import {RecurrenceEditor} from './components/RecurrenceEditor';
+import {SeriesScopeModal} from './components/SeriesScopeModal';
+import {SettingsView} from './components/SettingsView';
+import {TodoListView} from './components/TodoListView';
+import {WeekView} from './components/WeekView';
+import {useOnlineStatus} from './hooks/useOnlineStatus';
+import {usePlannerData} from './hooks/usePlannerData';
+import type {
+  CalendarEvent,
+  EventOccurrence,
+  RecurrenceRule,
+  TodoItem,
+  ViewMode,
+} from './types/planner';
+import {getWeekDates, parseLocalDate, toLocalDateStr} from './utils/date';
+import {expandEventsForDates} from './utils/recurrence';
+
+export default function App() {
+  const planner = usePlannerData();
+  const isOnline = useOnlineStatus();
+
+  const [viewMode, setViewMode] = useState<ViewMode>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'day' : 'week'
+  );
+  const [selectedDate, setSelectedDate] = useState<string>(() =>
+    toLocalDateStr(new Date())
+  );
+  const [focusedOccurrenceKey, setFocusedOccurrenceKey] = useState<string | null>(null);
+
+  // Event Editor Modal state
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalDate, setModalDate] = useState<string>(selectedDate);
+  const [modalStartTime, setModalStartTime] = useState<string>('09:00');
+  const [modalEndTime, setModalEndTime] = useState<string>('10:00');
+  const [editingOcc, setEditingOcc] = useState<EventOccurrence | null>(null);
+  const [focusRecurrence, setFocusRecurrence] = useState(false);
+
+  // Pending Drag/Resize confirmation for recurring events
+  const [pendingMove, setPendingMove] = useState<{
+    event: CalendarEvent;
+    originalDate: string;
+    newStartIso: string;
+    newEndIso: string;
+  } | null>(null);
+
+  // Loose Todo Recurrence Modal state
+  const [editingLooseTodo, setEditingLooseTodo] = useState<TodoItem | null>(null);
+  const [looseTodoRule, setLooseTodoRule] = useState<RecurrenceRule | null>(null);
+
+  // Keep selected date synced if modal opens via "+ Termin"
+  useEffect(() => {
+    if (!modalOpen) {
+      setModalDate(selectedDate);
+    }
+  }, [selectedDate, modalOpen]);
+
+  // Expand occurrences for the current visible week (or selected date)
+  const visibleDates = useMemo(() => {
+    const week = getWeekDates(selectedDate);
+    return week.includes(selectedDate) ? week : [...week, selectedDate];
+  }, [selectedDate]);
+
+  const occurrences = useMemo(
+    () =>
+      expandEventsForDates(
+        planner.data.events,
+        planner.data.exceptions,
+        planner.data.categories,
+        planner.data.subEvents,
+        planner.data.todos,
+        planner.data.attachments,
+        visibleDates
+      ),
+    [planner.data, visibleDates]
+  );
+
+  if (!planner.isConfigured || !planner.user) {
+    return (
+      <AuthGate
+        isConfigured={planner.isConfigured}
+        authLoading={planner.authLoading}
+        authError={planner.authError}
+        onSignInWithGoogle={planner.signInWithGoogle}
+      />
+    );
+  }
+
+  const openNewEventModal = (
+    dateStr = selectedDate,
+    startTime = '09:00',
+    endTime = '10:00'
+  ) => {
+    setEditingOcc(null);
+    setModalDate(dateStr);
+    setModalStartTime(startTime);
+    setModalEndTime(endTime);
+    setFocusRecurrence(false);
+    setModalOpen(true);
+  };
+
+  const openEditEventModal = (occ: EventOccurrence, openRecurrence = false) => {
+    setEditingOcc(occ);
+    setFocusRecurrence(openRecurrence);
+    setModalOpen(true);
+  };
+
+  const handleMoveOrResize = (
+    event: CalendarEvent,
+    originalDate: string,
+    newStartIso: string,
+    newEndIso: string
+  ) => {
+    if (event.recurrence_rule) {
+      setPendingMove({event, originalDate, newStartIso, newEndIso});
+    } else {
+      planner.moveOrResizeOccurrence(
+        event,
+        originalDate,
+        newStartIso,
+        newEndIso,
+        'series'
+      );
+    }
+  };
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-slate-50 text-slate-900">
+      {/* Top Bar Contract (3 zones: Brand — Nav Links — Primary CTA) */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 lg:gap-8 lg:px-6">
+        <button
+          type="button"
+          onClick={() => setViewMode(window.innerWidth < 768 ? 'day' : 'week')}
+          className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+        >
+          KalenderToDo
+        </button>
+
+        <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex">
+          {(
+            [
+              {key: 'week', label: 'Woche'},
+              {key: 'day', label: 'Tag'},
+              {key: 'list', label: 'To-Do-Liste'},
+              {key: 'settings', label: 'Einstellungen'},
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setViewMode(tab.key)}
+              className={`border-b-2 py-4 transition-colors whitespace-nowrap shrink-0 ${
+                viewMode === tab.key
+                  ? 'border-slate-900 font-semibold text-slate-900'
+                  : 'border-transparent hover:text-slate-900'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <div className="hidden sm:block">
+            <PWAInstallButton compact />
+          </div>
+          <button
+            type="button"
+            onClick={() => openNewEventModal(selectedDate, '09:00', '10:00')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Termin</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Error Banner if Supabase query fails */}
+      {planner.dataError && (
+        <div className="flex items-center justify-between border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700">
+          <span>Fehler beim Laden: {planner.dataError}</span>
+          <button
+            type="button"
+            onClick={planner.refreshAll}
+            className="font-semibold underline"
+          >
+            Erneut versuchen
+          </button>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <main className="relative flex-1 overflow-hidden pb-14 md:pb-0">
+        {planner.dataLoading && planner.data.events.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-sm text-slate-400">
+            Kalender wird geladen...
+          </div>
+        ) : (
+          <>
+            {viewMode === 'week' && (
+              <WeekView
+                selectedDate={selectedDate}
+                onSelectDate={setSelectedDate}
+                occurrences={occurrences}
+                allTodos={planner.data.todos}
+                completions={planner.data.completions}
+                onOpenDay={(dateStr, focusKey) => {
+                  setSelectedDate(dateStr);
+                  setFocusedOccurrenceKey(focusKey || null);
+                  setViewMode('day');
+                }}
+                onCreateEventAt={openNewEventModal}
+                onEditEvent={openEditEventModal}
+                onMoveOrResize={handleMoveOrResize}
+                onToggleTodo={planner.toggleTodoCompletion}
+                onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
+                onOpenAttachment={planner.openAttachment}
+              />
+            )}
+
+            {viewMode === 'day' && (
+              <DayView
+                selectedDate={selectedDate}
+                onSelectDate={setSelectedDate}
+                focusedOccurrenceKey={focusedOccurrenceKey}
+                onFocusOccurrence={setFocusedOccurrenceKey}
+                occurrences={occurrences}
+                allTodos={planner.data.todos}
+                completions={planner.data.completions}
+                onCreateEventAt={openNewEventModal}
+                onEditEvent={openEditEventModal}
+                onMoveOrResize={handleMoveOrResize}
+                onToggleTodo={planner.toggleTodoCompletion}
+                onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
+                onOpenLooseTodoRecurrence={(todo) => {
+                  setEditingLooseTodo(todo);
+                  setLooseTodoRule(todo.recurrence_rule);
+                }}
+                onOpenAttachment={planner.openAttachment}
+              />
+            )}
+
+            {viewMode === 'list' && (
+              <TodoListView
+                selectedDate={selectedDate}
+                onSelectDate={setSelectedDate}
+                occurrences={occurrences}
+                allTodos={planner.data.todos}
+                completions={planner.data.completions}
+                onToggleTodo={planner.toggleTodoCompletion}
+                onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
+                onDeleteLooseTodo={planner.deleteTodo}
+              />
+            )}
+
+            {viewMode === 'settings' && (
+              <SettingsView
+                userEmail={planner.user.email || ''}
+                categories={planner.data.categories}
+                onCreateCategory={planner.createCategory}
+                onUpdateCategory={planner.updateCategory}
+                onDeleteCategory={planner.deleteCategory}
+                onSignOut={planner.signOut}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Mobile Bottom Thumb Navigation (<= 15% sticky budget) */}
+      <nav className="fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-4 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden">
+        {(
+          [
+            {key: 'day', label: 'Tag', icon: CalendarDays},
+            {key: 'week', label: 'Woche', icon: CalendarRange},
+            {key: 'list', label: 'Liste', icon: CheckSquare},
+            {key: 'settings', label: 'Settings', icon: Settings},
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = viewMode === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setViewMode(item.key)}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+                active ? 'text-blue-600' : 'text-slate-500'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Offline Banner */}
+      {!isOnline && (
+        <div className="fixed bottom-16 left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white shadow-lg md:bottom-4">
+          <WifiOff className="h-3.5 w-3.5" />
+          <span>Offline-Modus — Zwischengespeicherte Ansicht</span>
+        </div>
+      )}
+
+      {/* Event Editor Modal */}
+      <EventModal
+        isOpen={modalOpen}
+        onClose={() => setModalOpen(false)}
+        categories={planner.data.categories}
+        initialDate={modalDate}
+        initialStartTime={modalStartTime}
+        initialEndTime={modalEndTime}
+        editingOccurrence={editingOcc}
+        focusRecurrenceInitially={focusRecurrence}
+        onSave={planner.saveEvent}
+        onDelete={async (occ, scope) => {
+          await planner.deleteEvent(occ.event, occ.originalDate, scope);
+        }}
+      />
+
+      {/* Recurring Move/Resize Confirmation Modal */}
+      <SeriesScopeModal
+        isOpen={Boolean(pendingMove)}
+        title={pendingMove?.event.title || ''}
+        onCancel={() => setPendingMove(null)}
+        onChoose={async (scope) => {
+          if (!pendingMove) return;
+          await planner.moveOrResizeOccurrence(
+            pendingMove.event,
+            pendingMove.originalDate,
+            pendingMove.newStartIso,
+            pendingMove.newEndIso,
+            scope
+          );
+          setPendingMove(null);
+        }}
+      />
+
+      {/* Loose Todo Recurrence Modal */}
+      {editingLooseTodo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          onClick={() => setEditingLooseTodo(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Wiederholung: {editingLooseTodo.title}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingLooseTodo(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <RecurrenceEditor
+              value={looseTodoRule}
+              onChange={setLooseTodoRule}
+              defaultWeekday={parseLocalDate(
+                editingLooseTodo.due_date || selectedDate
+              ).getDay()}
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingLooseTodo(null)}
+                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700"
+              >
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await planner.updateTodoRecurrence(
+                    editingLooseTodo.id,
+                    looseTodoRule
+                  );
+                  setEditingLooseTodo(null);
+                }}
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800"
+              >
+                Speichern
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
