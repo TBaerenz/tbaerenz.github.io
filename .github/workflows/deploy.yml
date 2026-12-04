@@ -32,19 +32,9 @@ jobs:
         working-directory: ./kalendertodo
         run: |
           if [ -f package-lock.json ]; then
-            npm ci
+            npm ci --legacy-peer-deps
           else
-            npm install
-          fi
-
-      - name: Determine GitHub Pages base path
-        id: basepath
-        shell: bash
-        run: |
-          if [ "${{ github.event.repository.name }}" = "${{ github.repository_owner }}.github.io" ]; then
-            echo "value=/kalendertodo/" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=/${{ github.event.repository.name }}/kalendertodo/" >> "$GITHUB_OUTPUT"
+            npm install --legacy-peer-deps
           fi
 
       - name: Build production bundle
@@ -53,7 +43,7 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_ALLOWED_EMAIL: ${{ secrets.VITE_ALLOWED_EMAIL }}
-          VITE_BASE_PATH: ${{ steps.basepath.outputs.value }}
+          VITE_BASE_PATH: ./
         run: npm run build
 
       - name: Assemble GitHub Pages site with /kalendertodo/ subfolder
