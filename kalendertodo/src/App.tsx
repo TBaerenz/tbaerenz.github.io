@@ -68,6 +68,16 @@ export default function App() {
     }
   }, [selectedDate, modalOpen]);
 
+  // Close Loose Todo Recurrence modal on Escape key
+  useEffect(() => {
+    if (!editingLooseTodo) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEditingLooseTodo(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingLooseTodo]);
+
   // Expand occurrences for the current visible week (or selected date)
   const visibleDates = useMemo(() => {
     const week = getWeekDates(selectedDate);
@@ -194,7 +204,7 @@ export default function App() {
           <span>Fehler beim Laden: {planner.dataError}</span>
           <button
             type="button"
-            onClick={planner.refreshAll}
+            onClick={() => void planner.refreshAll()}
             className="font-semibold underline"
           >
             Erneut versuchen
@@ -227,6 +237,8 @@ export default function App() {
                 onMoveOrResize={handleMoveOrResize}
                 onToggleTodo={planner.toggleTodoCompletion}
                 onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
+                onCreateEventTodo={planner.createEventTodo}
+                onReassignTodo={planner.reassignTodo}
                 onOpenAttachment={planner.openAttachment}
               />
             )}
@@ -245,6 +257,8 @@ export default function App() {
                 onMoveOrResize={handleMoveOrResize}
                 onToggleTodo={planner.toggleTodoCompletion}
                 onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
+                onCreateEventTodo={planner.createEventTodo}
+                onReassignTodo={planner.reassignTodo}
                 onOpenLooseTodoRecurrence={(todo) => {
                   setEditingLooseTodo(todo);
                   setLooseTodoRule(todo.recurrence_rule);
@@ -257,12 +271,17 @@ export default function App() {
               <TodoListView
                 selectedDate={selectedDate}
                 onSelectDate={setSelectedDate}
-                occurrences={occurrences}
+                events={planner.data.events}
+                exceptions={planner.data.exceptions}
+                categories={planner.data.categories}
+                subEvents={planner.data.subEvents}
+                attachments={planner.data.attachments}
                 allTodos={planner.data.todos}
                 completions={planner.data.completions}
                 onToggleTodo={planner.toggleTodoCompletion}
                 onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
                 onDeleteLooseTodo={planner.deleteTodo}
+                onReassignTodo={planner.reassignTodo}
               />
             )}
 

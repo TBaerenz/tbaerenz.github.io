@@ -95,9 +95,9 @@ export function formatGermanMonthYear(dateStr: string): string {
 }
 
 export function formatWeekRangeLabel(weekDates: string[]): string {
-  if (weekDates.length < 7) return '';
+  if (weekDates.length === 0) return '';
   const first = parseLocalDate(weekDates[0]);
-  const last = parseLocalDate(weekDates[6]);
+  const last = parseLocalDate(weekDates[weekDates.length - 1]);
   const f = new Intl.DateTimeFormat('de-DE', {day: 'numeric', month: 'short'}).format(first);
   const l = new Intl.DateTimeFormat('de-DE', {day: 'numeric', month: 'short', year: 'numeric'}).format(last);
   return `${f} – ${l}`;

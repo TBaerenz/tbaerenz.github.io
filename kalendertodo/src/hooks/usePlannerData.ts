@@ -158,9 +158,9 @@ export function usePlannerData() {
     };
   }, [isEmailAllowed]);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (opts?: {silent?: boolean}) => {
     if (!supabase || !user) return;
-    setDataLoading(true);
+    if (!opts?.silent) setDataLoading(true);
     setDataError(null);
 
     try {
@@ -271,8 +271,18 @@ export function usePlannerData() {
   };
 
   // --- Save Event (Create or Update single/series) ---
-  const saveEvent = async (payload: SaveEventPayload) => {
-    if (!supabase || !user) return;
+  const saveEvent = async (
+    payload: SaveEventPayload
+  ): Promise<
+    | {
+        eventId: string;
+        subEventIds: Record<string, string>;
+        todoIds: Array<string | undefined>;
+        attachmentIds: Array<string | undefined>;
+      }
+    | undefined
+  > => {
+    if (!supabase || !user) return undefined;
 
     // Single-occurrence exception update
     if (payload.eventId && payload.scope === 'single' && payload.occurrenceDate) {
@@ -289,8 +299,13 @@ export function usePlannerData() {
         {onConflict: 'event_id,occurrence_date'}
       );
       if (error) throw error;
-      await refreshAll();
-      return;
+      await refreshAll({silent: true});
+      return {
+        eventId: payload.eventId,
+        subEventIds: {},
+        todoIds: payload.todos.map((t) => t.id),
+        attachmentIds: payload.attachments.map((a) => a.id),
+      };
     }
 
     let eventId = payload.eventId;
@@ -382,9 +397,13 @@ export function usePlannerData() {
       await supabase.from('todos').delete().in('id', todoIdsToDelete).eq('user_id', user.id);
     }
 
+    const savedTodoIds: Array<string | undefined> = [];
     for (let i = 0; i < payload.todos.length; i++) {
       const td = payload.todos[i];
-      if (!td.title.trim()) continue;
+      if (!td.title.trim()) {
+        savedTodoIds.push(td.id);
+        continue;
+      }
       const resolvedSubId = td.subEventKey ? tempKeyToSubId.get(td.subEventKey) || null : null;
       if (td.id) {
         const {error} = await supabase
@@ -398,17 +417,23 @@ export function usePlannerData() {
           .eq('id', td.id)
           .eq('user_id', user.id);
         if (error) throw error;
+        savedTodoIds.push(td.id);
       } else {
-        const {error} = await supabase.from('todos').insert({
-          user_id: user.id,
-          event_id: eventId,
-          sub_event_id: resolvedSubId,
-          due_date: null,
-          title: td.title.trim(),
-          sort_order: i,
-          recurrence_rule: td.recurrence_rule,
-        });
+        const {data: insertedTodo, error} = await supabase
+          .from('todos')
+          .insert({
+            user_id: user.id,
+            event_id: eventId,
+            sub_event_id: resolvedSubId,
+            due_date: null,
+            title: td.title.trim(),
+            sort_order: i,
+            recurrence_rule: td.recurrence_rule,
+          })
+          .select('id')
+          .single();
         if (error) throw error;
+        savedTodoIds.push(insertedTodo.id as string);
       }
     }
 
@@ -423,13 +448,17 @@ export function usePlannerData() {
       await supabase.from('attachments').delete().eq('id', delAtt.id).eq('user_id', user.id);
     }
 
+    const savedAttachmentIds: Array<string | undefined> = [];
     for (let i = 0; i < payload.attachments.length; i++) {
       const att = payload.attachments[i];
       const resolvedSubId = att.subEventKey ? tempKeyToSubId.get(att.subEventKey) || null : null;
 
       if (att.type === 'link') {
         const safeUrl = sanitizeExternalUrl(att.url || '');
-        if (!safeUrl) continue;
+        if (!safeUrl) {
+          savedAttachmentIds.push(att.id);
+          continue;
+        }
         if (att.id) {
           await supabase
             .from('attachments')
@@ -441,16 +470,22 @@ export function usePlannerData() {
             })
             .eq('id', att.id)
             .eq('user_id', user.id);
+          savedAttachmentIds.push(att.id);
         } else {
-          await supabase.from('attachments').insert({
-            user_id: user.id,
-            event_id: eventId,
-            sub_event_id: resolvedSubId,
-            type: 'link',
-            title: att.title.trim() || safeUrl,
-            url: safeUrl,
-            sort_order: i,
-          });
+          const {data: insertedAtt} = await supabase
+            .from('attachments')
+            .insert({
+              user_id: user.id,
+              event_id: eventId,
+              sub_event_id: resolvedSubId,
+              type: 'link',
+              title: att.title.trim() || safeUrl,
+              url: safeUrl,
+              sort_order: i,
+            })
+            .select('id')
+            .single();
+          savedAttachmentIds.push(insertedAtt?.id as string | undefined);
         }
       } else if (att.type === 'file') {
         let storagePath = att.storage_path;
@@ -469,7 +504,10 @@ export function usePlannerData() {
           fileSize = att.pendingFile.size;
         }
 
-        if (!storagePath) continue;
+        if (!storagePath) {
+          savedAttachmentIds.push(att.id);
+          continue;
+        }
 
         if (att.id) {
           await supabase
@@ -481,23 +519,37 @@ export function usePlannerData() {
             })
             .eq('id', att.id)
             .eq('user_id', user.id);
+          savedAttachmentIds.push(att.id);
         } else {
-          await supabase.from('attachments').insert({
-            user_id: user.id,
-            event_id: eventId,
-            sub_event_id: resolvedSubId,
-            type: 'file',
-            title: att.title.trim() || att.pendingFile?.name || 'Dokument',
-            storage_path: storagePath,
-            mime_type: mimeType,
-            file_size: fileSize,
-            sort_order: i,
-          });
+          const {data: insertedAtt} = await supabase
+            .from('attachments')
+            .insert({
+              user_id: user.id,
+              event_id: eventId,
+              sub_event_id: resolvedSubId,
+              type: 'file',
+              title: att.title.trim() || att.pendingFile?.name || 'Dokument',
+              storage_path: storagePath,
+              mime_type: mimeType,
+              file_size: fileSize,
+              sort_order: i,
+            })
+            .select('id')
+            .single();
+          savedAttachmentIds.push(insertedAtt?.id as string | undefined);
         }
+      } else {
+        savedAttachmentIds.push(att.id);
       }
     }
 
-    await refreshAll();
+    await refreshAll({silent: true});
+    return {
+      eventId: eventId as string,
+      subEventIds: Object.fromEntries(tempKeyToSubId.entries()),
+      todoIds: savedTodoIds,
+      attachmentIds: savedAttachmentIds,
+    };
   };
 
   const moveOrResizeOccurrence = async (
@@ -641,7 +693,54 @@ export function usePlannerData() {
       recurrence_rule: recurrenceRule,
     });
     if (error) throw error;
-    await refreshAll();
+    await refreshAll({silent: true});
+  };
+
+  const createEventTodo = async (
+    eventId: string,
+    subEventId: string | null,
+    title: string
+  ) => {
+    if (!supabase || !user || !title.trim()) return;
+    const nextOrder = data.todos.filter((t) => t.event_id === eventId).length;
+    const {error} = await supabase.from('todos').insert({
+      user_id: user.id,
+      event_id: eventId,
+      sub_event_id: subEventId,
+      due_date: null,
+      title: title.trim(),
+      sort_order: nextOrder,
+      recurrence_rule: null,
+    });
+    if (error) throw error;
+    await refreshAll({silent: true});
+  };
+
+  const reassignTodo = async (
+    todoId: string,
+    targetEventId: string | null,
+    targetSubEventId: string | null,
+    fallbackDueDate?: string
+  ) => {
+    if (!supabase || !user) return;
+    const updateFields = targetEventId
+      ? {
+          event_id: targetEventId,
+          sub_event_id: targetSubEventId,
+          due_date: null,
+        }
+      : {
+          event_id: null,
+          sub_event_id: null,
+          due_date: fallbackDueDate || new Date().toISOString().slice(0, 10),
+        };
+    const {error} = await supabase
+      .from('todos')
+      .update(updateFields)
+      .eq('id', todoId)
+      .eq('user_id', user.id);
+    if (error) throw error;
+    await refreshAll({silent: true});
   };
 
   const updateTodoRecurrence = async (todoId: string, recurrenceRule: RecurrenceRule | null) => {
@@ -713,6 +812,8 @@ export function usePlannerData() {
     deleteEvent,
     toggleTodoCompletion,
     createLooseTodo,
+    createEventTodo,
+    reassignTodo,
     updateTodoRecurrence,
     deleteTodo,
     openAttachment,

@@ -1,10 +1,12 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {
+  ArrowRightLeft,
   Check,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   FileText,
+  GripVertical,
   Link2,
   ListTodo,
   Plus,
@@ -51,6 +53,17 @@ interface DayViewProps {
   ) => void;
   onToggleTodo: (todoId: string, dateStr: string) => void;
   onQuickAddLooseTodo: (title: string, dateStr: string) => Promise<void>;
+  onCreateEventTodo: (
+    eventId: string,
+    subEventId: string | null,
+    title: string
+  ) => Promise<void>;
+  onReassignTodo: (
+    todoId: string,
+    targetEventId: string | null,
+    targetSubEventId: string | null,
+    fallbackDueDate?: string
+  ) => Promise<void>;
   onOpenLooseTodoRecurrence: (todo: TodoItem) => void;
   onOpenAttachment: (att: AttachmentItem) => void;
 }
@@ -75,6 +88,13 @@ interface ConnectorLine {
   highlighted: boolean;
 }
 
+type DropTarget =
+  | {type: 'event'; occurrenceKey: string; eventId: string}
+  | {type: 'sub'; occurrenceKey: string; eventId: string; subEventId: string}
+  | {type: 'loose'};
+
+const DAY_HOUR_HEIGHT_KEY = 'kalendertodo-day-hour-height';
+
 export const DayView: React.FC<DayViewProps> = ({
   selectedDate,
   onSelectDate,
@@ -88,6 +108,8 @@ export const DayView: React.FC<DayViewProps> = ({
   onMoveOrResize,
   onToggleTodo,
   onQuickAddLooseTodo,
+  onCreateEventTodo,
+  onReassignTodo,
   onOpenLooseTodoRecurrence,
   onOpenAttachment,
 }) => {
@@ -105,14 +127,49 @@ export const DayView: React.FC<DayViewProps> = ({
     [occurrences, selectedDate]
   );
 
+  const [hourHeight, setHourHeight] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(DAY_HOUR_HEIGHT_KEY));
+      if (Number.isFinite(saved) && saved >= 32 && saved <= 160) return saved;
+    } catch {
+      // ignore
+    }
+    return HOUR_HEIGHT_DAY;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DAY_HOUR_HEIGHT_KEY, String(hourHeight));
+    } catch {
+      // ignore
+    }
+  }, [hourHeight]);
+
   // Collapsed individual element IDs (toggled by clicking small tabs on event edge)
   const [collapsedItemIds, setCollapsedItemIds] = useState<Set<string>>(new Set());
   // Mobile portrait overlay sheet state
   const [mobileOverlayOccKey, setMobileOverlayOccKey] = useState<string | null>(null);
+  const [mobileQuickTitle, setMobileQuickTitle] = useState('');
+  const [mobileQuickSubId, setMobileQuickSubId] = useState('');
+
+  // Quick-add "+" popover on right edge of an event
+  const [quickAdd, setQuickAdd] = useState<{
+    occurrenceKey: string;
+    subEventId: string;
+    title: string;
+  } | null>(null);
+
+  // Icon-only assign popover state
+  const [assignPopoverTodoId, setAssignPopoverTodoId] = useState<string | null>(null);
+
+  // Drag-and-Drop To-Do reassignment state
+  const [draggingTodoId, setDraggingTodoId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+
   const [looseInput, setLooseInput] = useState('');
   const [isSplitLayout, setIsSplitLayout] = useState<boolean>(false);
 
-  // Drag-to-create or resize on day timeline
+  // Drag-to-create (activated only on drag > 6px OR hold >= 350ms), resize, and ruler zoom
   const [createDrag, setCreateDrag] = useState<{
     startMinutes: number;
     currentMinutes: number;
@@ -121,9 +178,23 @@ export const DayView: React.FC<DayViewProps> = ({
     occ: EventOccurrence;
     endMinutes: number;
   } | null>(null);
+  const [rulerZoom, setRulerZoom] = useState<{
+    startClientY: number;
+    startHourHeight: number;
+    anchorHour: number;
+    pointerOffsetInScroller: number;
+  } | null>(null);
+
+  const pendingCreateRef = useRef<{
+    startClientY: number;
+    startMinutes: number;
+    timerId: number;
+    activated: boolean;
+  } | null>(null);
 
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const timelineLeftRef = useRef<HTMLDivElement | null>(null);
+  const rightColumnRef = useRef<HTMLDivElement | null>(null);
   const splitCanvasRef = useRef<HTMLDivElement | null>(null);
   const anchorRefs = useRef<Map<string, HTMLElement>>(new Map());
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -141,12 +212,49 @@ export const DayView: React.FC<DayViewProps> = ({
     return () => window.removeEventListener('resize', checkLayout);
   }, []);
 
+  const initialScrollDayRef = useRef<string | null>(null);
   useEffect(() => {
+    if (initialScrollDayRef.current === selectedDate) return;
     const el = timelineScrollRef.current;
     if (el) {
-      el.scrollTop = 7 * HOUR_HEIGHT_DAY - 16;
+      el.scrollTop = 7 * hourHeight - 16;
+      initialScrollDayRef.current = selectedDate;
     }
-  }, [selectedDate]);
+  }, [selectedDate, hourHeight]);
+
+  // Close all popovers & mobile overlay on click-outside / Escape
+  useEffect(() => {
+    const hasOpen = Boolean(quickAdd || assignPopoverTodoId || mobileOverlayOccKey);
+    if (!hasOpen) return;
+
+    const handleDocPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest('[data-day-popover="true"]') ||
+        target.closest('[data-day-popover-trigger="true"]')
+      ) {
+        return;
+      }
+      setQuickAdd(null);
+      setAssignPopoverTodoId(null);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setQuickAdd(null);
+        setAssignPopoverTodoId(null);
+        setMobileOverlayOccKey(null);
+      }
+    };
+
+    document.addEventListener('pointerdown', handleDocPointerDown, true);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handleDocPointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [quickAdd, assignPopoverTodoId, mobileOverlayOccKey]);
 
   // Build stacked cards for the right-hand side; if an event is focused, bring its items to top!
   const rightCards = useMemo<RightColumnCard[]>(() => {
@@ -190,12 +298,14 @@ export const DayView: React.FC<DayViewProps> = ({
   }, [dayOccurrences, focusedOccurrenceKey, collapsedItemIds]);
 
   const recomputeLines = useCallback(() => {
-    if (!isSplitLayout || !splitCanvasRef.current) {
+    if (!isSplitLayout || !splitCanvasRef.current || !timelineScrollRef.current) {
       setLines([]);
       return;
     }
 
     const canvasRect = splitCanvasRef.current.getBoundingClientRect();
+    const scrollerRect = timelineScrollRef.current.getBoundingClientRect();
+    const rightRect = rightColumnRef.current?.getBoundingClientRect();
     const nextLines: ConnectorLine[] = [];
 
     for (const card of rightCards) {
@@ -209,12 +319,25 @@ export const DayView: React.FC<DayViewProps> = ({
       const aRect = anchorEl.getBoundingClientRect();
       const cRect = cardEl.getBoundingClientRect();
 
-      const x1 = aRect.right - canvasRect.left;
-      const y1 = aRect.top + aRect.height / 2 - canvasRect.top;
-      const x2 = cRect.left - canvasRect.left;
-      const y2 = cRect.top + cRect.height / 2 - canvasRect.top;
+      // Skip lines whose anchor or card is scrolled completely outside the canvas area
+      if (aRect.bottom < scrollerRect.top + 4 || aRect.top > scrollerRect.bottom - 4) {
+        continue;
+      }
+      if (rightRect && (cRect.bottom < rightRect.top + 4 || cRect.top > rightRect.bottom - 4)) {
+        continue;
+      }
 
-      // Only draw if within reasonable viewport bounds
+      const x1 = aRect.right - canvasRect.left;
+      const y1 = Math.max(
+        2,
+        Math.min(canvasRect.height - 2, aRect.top + aRect.height / 2 - canvasRect.top)
+      );
+      const x2 = cRect.left - canvasRect.left;
+      const y2 = Math.max(
+        2,
+        Math.min(canvasRect.height - 2, cRect.top + cRect.height / 2 - canvasRect.top)
+      );
+
       const theme = computeEventTheme(card.occurrence.colorHex);
       nextLines.push({
         id: card.itemId,
@@ -235,30 +358,65 @@ export const DayView: React.FC<DayViewProps> = ({
   useLayoutEffect(() => {
     const frame = requestAnimationFrame(recomputeLines);
     return () => cancelAnimationFrame(frame);
-  }, [recomputeLines]);
+  }, [recomputeLines, hourHeight]);
 
   useEffect(() => {
     const onResize = () => requestAnimationFrame(recomputeLines);
     window.addEventListener('resize', onResize);
     const scroller = timelineScrollRef.current;
+    const rightCol = rightColumnRef.current;
     scroller?.addEventListener('scroll', onResize, {passive: true});
+    rightCol?.addEventListener('scroll', onResize, {passive: true});
     return () => {
       window.removeEventListener('resize', onResize);
       scroller?.removeEventListener('scroll', onResize);
+      rightCol?.removeEventListener('scroll', onResize);
     };
   }, [recomputeLines]);
 
-  const yToMinutes = (clientY: number): number => {
-    const el = timelineLeftRef.current;
-    if (!el) return 0;
-    const rect = el.getBoundingClientRect();
-    const relY = clientY - rect.top;
-    return clampMinutes(snapMinutes((relY / HOUR_HEIGHT_DAY) * 60), 0, MINUTES_IN_DAY);
-  };
+  const yToMinutes = useCallback(
+    (clientY: number): number => {
+      const el = timelineLeftRef.current;
+      if (!el) return 0;
+      const rect = el.getBoundingClientRect();
+      const relY = clientY - rect.top;
+      return clampMinutes(snapMinutes((relY / hourHeight) * 60), 0, MINUTES_IN_DAY);
+    },
+    [hourHeight]
+  );
 
+  // Handle pending create (drag > 6px or hold >= 350ms), active create, resize, and ruler zoom
   useEffect(() => {
-    if (!createDrag && !resizeDrag) return;
     const onMove = (e: PointerEvent) => {
+      if (rulerZoom) {
+        const dy = e.clientY - rulerZoom.startClientY;
+        const nextHeight = Math.max(
+          32,
+          Math.min(160, Math.round(rulerZoom.startHourHeight + dy * 0.5))
+        );
+        setHourHeight(nextHeight);
+        const scroller = timelineScrollRef.current;
+        if (scroller) {
+          scroller.scrollTop = Math.max(
+            0,
+            rulerZoom.anchorHour * nextHeight - rulerZoom.pointerOffsetInScroller
+          );
+        }
+        return;
+      }
+
+      if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
+        if (Math.abs(e.clientY - pendingCreateRef.current.startClientY) > 6) {
+          window.clearTimeout(pendingCreateRef.current.timerId);
+          pendingCreateRef.current.activated = true;
+          setCreateDrag({
+            startMinutes: pendingCreateRef.current.startMinutes,
+            currentMinutes: yToMinutes(e.clientY),
+          });
+        }
+        return;
+      }
+
       if (createDrag) {
         setCreateDrag((prev) =>
           prev ? {...prev, currentMinutes: yToMinutes(e.clientY)} : null
@@ -272,7 +430,24 @@ export const DayView: React.FC<DayViewProps> = ({
         setResizeDrag((prev) => (prev ? {...prev, endMinutes: nextEnd} : null));
       }
     };
+
     const onUp = () => {
+      if (rulerZoom) {
+        setRulerZoom(null);
+        return;
+      }
+
+      if (pendingCreateRef.current) {
+        const wasActivated = pendingCreateRef.current.activated;
+        window.clearTimeout(pendingCreateRef.current.timerId);
+        pendingCreateRef.current = null;
+        if (!wasActivated) {
+          // Simple click on empty timeline space -> clear focus!
+          onFocusOccurrence(null);
+          return;
+        }
+      }
+
       if (createDrag) {
         const s = Math.min(createDrag.startMinutes, createDrag.currentMinutes);
         const rawE = Math.max(createDrag.startMinutes, createDrag.currentMinutes);
@@ -301,13 +476,23 @@ export const DayView: React.FC<DayViewProps> = ({
         setResizeDrag(null);
       }
     };
+
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [createDrag, resizeDrag, selectedDate, onCreateEventAt, onMoveOrResize]);
+  }, [
+    rulerZoom,
+    createDrag,
+    resizeDrag,
+    selectedDate,
+    yToMinutes,
+    onCreateEventAt,
+    onMoveOrResize,
+    onFocusOccurrence,
+  ]);
 
   const toggleCollapseItem = (itemId: string) => {
     setCollapsedItemIds((prev) => {
@@ -322,6 +507,86 @@ export const DayView: React.FC<DayViewProps> = ({
   const mobileOverlayOcc = mobileOverlayOccKey
     ? dayOccurrences.find((o) => o.occurrenceKey === mobileOverlayOccKey) || null
     : null;
+
+  const renderAssignPopover = (todo: TodoItem) => {
+    if (assignPopoverTodoId !== todo.id) return null;
+    return (
+      <div
+        data-day-popover="true"
+        onClick={(e) => e.stopPropagation()}
+        className="mt-2 rounded-lg border border-slate-200 bg-white p-2 text-xs shadow-lg"
+      >
+        <div className="mb-1 flex items-center justify-between px-1">
+          <span className="text-[10px] font-semibold text-slate-500">
+            Termin / Untertermin zuweisen
+          </span>
+          <button
+            type="button"
+            onClick={() => setAssignPopoverTodoId(null)}
+            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+        <div className="max-h-48 space-y-0.5 overflow-y-auto">
+          <button
+            type="button"
+            onClick={async () => {
+              await onReassignTodo(todo.id, null, null, selectedDate);
+              setAssignPopoverTodoId(null);
+            }}
+            className={`flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] hover:bg-slate-50 ${
+              todo.event_id === null ? 'font-semibold text-blue-600' : 'text-slate-700'
+            }`}
+          >
+            <span>Loses Tages-To-Do</span>
+            {todo.event_id === null && <Check className="h-3 w-3" />}
+          </button>
+          {dayOccurrences.map((occ) => {
+            const isCurrentEvent =
+              todo.event_id === occ.event.id && todo.sub_event_id === null;
+            return (
+              <div key={occ.occurrenceKey} className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onReassignTodo(todo.id, occ.event.id, null, selectedDate);
+                    setAssignPopoverTodoId(null);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-[11px] hover:bg-slate-50 ${
+                    isCurrentEvent ? 'font-semibold text-blue-600' : 'font-medium text-slate-800'
+                  }`}
+                >
+                  <span className="truncate">{occ.title}</span>
+                  {isCurrentEvent && <Check className="h-3 w-3 shrink-0" />}
+                </button>
+                {occ.subEvents.map((se) => {
+                  const isCurrentSub =
+                    todo.event_id === occ.event.id && todo.sub_event_id === se.id;
+                  return (
+                    <button
+                      key={se.id}
+                      type="button"
+                      onClick={async () => {
+                        await onReassignTodo(todo.id, occ.event.id, se.id, selectedDate);
+                        setAssignPopoverTodoId(null);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded py-0.5 pl-5 pr-2 text-left text-[11px] hover:bg-slate-50 ${
+                        isCurrentSub ? 'font-semibold text-blue-600' : 'text-slate-600'
+                      }`}
+                    >
+                      <span className="truncate">↳ {se.title}</span>
+                      {isCurrentSub && <Check className="h-3 w-3 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="flex h-full flex-col bg-white">
@@ -365,20 +630,44 @@ export const DayView: React.FC<DayViewProps> = ({
           </h2>
         </div>
 
-        {focusedOccurrenceKey && (
-          <button
-            type="button"
-            onClick={() => onFocusOccurrence(null)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-          >
-            <X className="h-3.5 w-3.5" />
-            <span>Fokus aufheben</span>
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {focusedOccurrenceKey && (
+            <button
+              type="button"
+              onClick={() => onFocusOccurrence(null)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Fokus aufheben</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Loose Day To-Dos Strip */}
-      <div className="border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 lg:px-6">
+      {/* Loose Day To-Dos Strip (Also Drop Zone to detach Event To-Dos) */}
+      <div
+        onDragOver={(e) => {
+          if (!draggingTodoId) return;
+          e.preventDefault();
+          setDropTarget({type: 'loose'});
+        }}
+        onDragLeave={() => {
+          setDropTarget((prev) => (prev?.type === 'loose' ? null : prev));
+        }}
+        onDrop={async (e) => {
+          e.preventDefault();
+          const droppedId = draggingTodoId || e.dataTransfer.getData('text/plain');
+          setDraggingTodoId(null);
+          setDropTarget(null);
+          if (!droppedId) return;
+          await onReassignTodo(droppedId, null, null, selectedDate);
+        }}
+        className={`border-b border-slate-200 px-4 py-2.5 transition-colors lg:px-6 ${
+          dropTarget?.type === 'loose'
+            ? 'bg-blue-50/90 ring-2 ring-inset ring-blue-400'
+            : 'bg-slate-50/70'
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ListTodo className="h-4 w-4 text-slate-500" />
@@ -418,38 +707,70 @@ export const DayView: React.FC<DayViewProps> = ({
             {looseTodos.map((todo) => {
               const done = isTodoCompletedOnDate(completions, todo.id, selectedDate);
               return (
-                <div
-                  key={todo.id}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onToggleTodo(todo.id, selectedDate)}
-                    className="flex items-center gap-1.5 text-left"
-                  >
-                    <span
-                      className={`flex h-4 w-4 items-center justify-center rounded border ${
-                        done
-                          ? 'border-blue-600 bg-blue-600 text-white'
-                          : 'border-slate-300 bg-white'
-                      }`}
-                    >
-                      {done && <Check className="h-3 w-3" />}
-                    </span>
-                    <span className={done ? 'text-slate-400 line-through' : 'text-slate-800'}>
-                      {todo.title}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenLooseTodoRecurrence(todo)}
-                    className={`rounded p-0.5 hover:bg-slate-100 ${
-                      todo.recurrence_rule ? 'text-blue-600' : 'text-slate-400'
+                <div key={todo.id} className="relative">
+                  <div
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggingTodoId(todo.id);
+                      e.dataTransfer.setData('text/plain', todo.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
+                    onDragEnd={() => {
+                      setDraggingTodoId(null);
+                      setDropTarget(null);
+                    }}
+                    className={`inline-flex cursor-grab items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs active:cursor-grabbing ${
+                      draggingTodoId === todo.id ? 'opacity-50' : ''
                     }`}
-                    title="Wiederholung einstellen"
                   >
-                    <Settings2 className="h-3 w-3" />
-                  </button>
+                    <GripVertical className="h-3 w-3 shrink-0 text-slate-300" />
+                    <button
+                      type="button"
+                      onClick={() => onToggleTodo(todo.id, selectedDate)}
+                      className="flex items-center gap-1.5 text-left"
+                    >
+                      <span
+                        className={`flex h-4 w-4 items-center justify-center rounded border ${
+                          done
+                            ? 'border-blue-600 bg-blue-600 text-white'
+                            : 'border-slate-300 bg-white'
+                        }`}
+                      >
+                        {done && <Check className="h-3 w-3" />}
+                      </span>
+                      <span className={done ? 'text-slate-400 line-through' : 'text-slate-800'}>
+                        {todo.title}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-day-popover-trigger="true"
+                      onClick={() =>
+                        setAssignPopoverTodoId((prev) => (prev === todo.id ? null : todo.id))
+                      }
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      title="Termin oder Untertermin zuweisen"
+                      aria-label="Zuweisen"
+                    >
+                      <ArrowRightLeft className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenLooseTodoRecurrence(todo)}
+                      className={`rounded p-0.5 hover:bg-slate-100 ${
+                        todo.recurrence_rule ? 'text-blue-600' : 'text-slate-400'
+                      }`}
+                      title="Wiederholung einstellen"
+                    >
+                      <Settings2 className="h-3 w-3" />
+                    </button>
+                  </div>
+
+                  {assignPopoverTodoId === todo.id && (
+                    <div className="absolute left-0 top-full z-50 w-60">
+                      {renderAssignPopover(todo)}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -458,10 +779,10 @@ export const DayView: React.FC<DayViewProps> = ({
       </div>
 
       {/* Main Split Workspace (Desktop/Landscape) OR Compact Timeline (Mobile Portrait) */}
-      <div ref={splitCanvasRef} className="relative flex flex-1 overflow-hidden">
-        {/* SVG Connecting Lines Layer (Desktop & Mobile Landscape) */}
+      <div ref={splitCanvasRef} className="relative flex flex-1 overflow-hidden bg-white">
+        {/* SVG Connecting Lines Layer (z-10: ABOVE grid lines, BELOW z-20+ event cards) */}
         {isSplitLayout && lines.length > 0 && (
-          <svg className="pointer-events-none absolute inset-0 z-20 h-full w-full">
+          <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full">
             {lines.map((ln) => {
               const midX = ln.x1 + Math.max(24, (ln.x2 - ln.x1) * 0.5);
               const d = `M ${ln.x1} ${ln.y1} C ${midX} ${ln.y1}, ${midX} ${ln.y2}, ${ln.x2} ${ln.y2}`;
@@ -472,40 +793,82 @@ export const DayView: React.FC<DayViewProps> = ({
                   fill="none"
                   stroke={ln.color}
                   strokeWidth={ln.highlighted ? 1.8 : 1}
-                  strokeOpacity={ln.highlighted ? 0.8 : 0.25}
+                  strokeOpacity={ln.highlighted ? 0.85 : 0.25}
                 />
               );
             })}
           </svg>
         )}
 
-        {/* Left Column: Scrollable 24h Day Timeline */}
+        {/* Left Column: Scrollable 24h Day Timeline (no z-index so event cards participate in canvas stacking) */}
         <div
           ref={timelineScrollRef}
-          className={`overflow-y-auto ${
+          className={`overflow-y-auto bg-transparent ${
             isSplitLayout ? 'w-[54%] border-r border-slate-200 lg:w-[56%]' : 'w-full'
           }`}
         >
           <div
             ref={timelineLeftRef}
             className="relative grid grid-cols-[54px_minmax(0,1fr)]"
-            style={{height: 24 * HOUR_HEIGHT_DAY}}
+            style={{height: 24 * hourHeight}}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
               if ((e.target as HTMLElement).closest('[data-day-event="true"]')) return;
-              setCreateDrag({
-                startMinutes: yToMinutes(e.clientY),
-                currentMinutes: yToMinutes(e.clientY),
-              });
+              if ((e.target as HTMLElement).closest('[data-day-ruler="true"]')) return;
+              if ((e.target as HTMLElement).closest('[data-day-popover="true"]')) return;
+
+              if (quickAdd || assignPopoverTodoId) {
+                setQuickAdd(null);
+                setAssignPopoverTodoId(null);
+                return;
+              }
+
+              const startMinutes = yToMinutes(e.clientY);
+              const startClientY = e.clientY;
+              const timerId = window.setTimeout(() => {
+                if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
+                  pendingCreateRef.current.activated = true;
+                  setCreateDrag({
+                    startMinutes,
+                    currentMinutes: startMinutes,
+                  });
+                }
+              }, 350);
+
+              pendingCreateRef.current = {
+                startClientY,
+                startMinutes,
+                timerId,
+                activated: false,
+              };
             }}
           >
-            {/* Hour labels */}
-            <div className="border-r border-slate-200 bg-slate-50/40 select-none">
+            {/* Hour labels (Drag vertically to resize hourHeight) */}
+            <div
+              data-day-ruler="true"
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                const scroller = timelineScrollRef.current;
+                const leftEl = timelineLeftRef.current;
+                if (!scroller || !leftEl) return;
+                const leftRect = leftEl.getBoundingClientRect();
+                const scrollerRect = scroller.getBoundingClientRect();
+                setRulerZoom({
+                  startClientY: e.clientY,
+                  startHourHeight: hourHeight,
+                  anchorHour: Math.max(0, (e.clientY - leftRect.top) / hourHeight),
+                  pointerOffsetInScroller: e.clientY - scrollerRect.top,
+                });
+              }}
+              className="relative z-20 cursor-ns-resize border-r border-slate-200 bg-slate-50/95 select-none hover:bg-slate-100"
+              title="Nach oben oder unten ziehen, um die Zeitskala zu stauchen oder zu strecken"
+            >
               {hours.map((h) => (
                 <div
                   key={h}
                   className="relative border-b border-slate-100"
-                  style={{height: HOUR_HEIGHT_DAY}}
+                  style={{height: hourHeight}}
                 >
                   <span className="font-mono-tabular absolute -top-2 right-2 bg-white px-0.5 text-[10px] font-medium text-slate-400">
                     {String(h).padStart(2, '0')}:00
@@ -520,24 +883,24 @@ export const DayView: React.FC<DayViewProps> = ({
                 <div
                   key={h}
                   className="border-b border-slate-100"
-                  style={{height: HOUR_HEIGHT_DAY}}
+                  style={{height: hourHeight}}
                 >
                   <div
                     className="border-b border-dotted border-slate-100"
-                    style={{height: HOUR_HEIGHT_DAY / 2}}
+                    style={{height: hourHeight / 2}}
                   />
                 </div>
               ))}
 
-              {/* Drag-to-Create preview */}
+              {/* Drag-to-Create / Long-press preview */}
               {createDrag && (
                 <div
-                  className="pointer-events-none absolute left-2 right-6 z-20 rounded-xl border border-blue-500 bg-blue-500/15 px-3 py-1.5"
+                  className="pointer-events-none absolute left-2 right-6 z-30 rounded-xl border border-blue-500 bg-blue-500/15 px-3 py-1.5"
                   style={{
                     top:
                       (Math.min(createDrag.startMinutes, createDrag.currentMinutes) /
                         60) *
-                      HOUR_HEIGHT_DAY,
+                      hourHeight,
                     height: Math.max(
                       24,
                       (Math.max(
@@ -545,7 +908,7 @@ export const DayView: React.FC<DayViewProps> = ({
                         Math.abs(createDrag.currentMinutes - createDrag.startMinutes)
                       ) /
                         60) *
-                        HOUR_HEIGHT_DAY
+                        hourHeight
                     ),
                   }}
                 >
@@ -568,10 +931,10 @@ export const DayView: React.FC<DayViewProps> = ({
               {dayOccurrences.map((occ) => {
                 const isResizing = resizeDrag?.occ.occurrenceKey === occ.occurrenceKey;
                 const endMins = isResizing ? resizeDrag.endMinutes : occ.endMinutes;
-                const topPx = (occ.startMinutes / 60) * HOUR_HEIGHT_DAY;
+                const topPx = (occ.startMinutes / 60) * hourHeight;
                 const heightPx = Math.max(
                   36,
-                  ((endMins - occ.startMinutes) / 60) * HOUR_HEIGHT_DAY
+                  ((endMins - occ.startMinutes) / 60) * hourHeight
                 );
                 const theme = computeEventTheme(occ.colorHex);
                 const isFocused = focusedOccurrenceKey === occ.occurrenceKey;
@@ -595,6 +958,18 @@ export const DayView: React.FC<DayViewProps> = ({
                   })),
                 ];
 
+                const isQuickAddOpen = quickAdd?.occurrenceKey === occ.occurrenceKey;
+                const isEventDropTarget =
+                  dropTarget?.type === 'event' &&
+                  dropTarget.occurrenceKey === occ.occurrenceKey;
+
+                // Ensure event cards stack above z-10 SVG lines, ordered by overlapIndex
+                const cardZIndex = isQuickAddOpen
+                  ? 50
+                  : isFocused
+                    ? 35
+                    : 20 + occ.overlapIndex;
+
                 return (
                   <div
                     key={occ.occurrenceKey}
@@ -603,23 +978,56 @@ export const DayView: React.FC<DayViewProps> = ({
                       if (el) anchorRefs.current.set(`ev::${occ.occurrenceKey}`, el);
                       else anchorRefs.current.delete(`ev::${occ.occurrenceKey}`);
                     }}
-                    className={`group absolute z-10 select-none transition-opacity ${
-                      isFocused ? 'z-20 ring-2 ring-slate-900 ring-offset-2' : ''
+                    onDragOver={(e) => {
+                      if (!draggingTodoId) return;
+                      e.preventDefault();
+                      setDropTarget({
+                        type: 'event',
+                        occurrenceKey: occ.occurrenceKey,
+                        eventId: occ.event.id,
+                      });
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setDropTarget((prev) =>
+                          prev &&
+                          prev.type !== 'loose' &&
+                          prev.occurrenceKey === occ.occurrenceKey
+                            ? null
+                            : prev
+                        );
+                      }
+                    }}
+                    onDrop={async (e) => {
+                      e.preventDefault();
+                      const droppedId =
+                        draggingTodoId || e.dataTransfer.getData('text/plain');
+                      setDraggingTodoId(null);
+                      setDropTarget(null);
+                      if (!droppedId) return;
+                      await onReassignTodo(droppedId, occ.event.id, null, selectedDate);
+                    }}
+                    className={`group absolute select-none transition-opacity ${
+                      isFocused ? 'ring-2 ring-slate-900 ring-offset-2 rounded-xl' : ''
+                    } ${
+                      isEventDropTarget ? 'ring-2 ring-blue-600 ring-offset-2 rounded-xl' : ''
                     } ${isDimmed ? 'opacity-55' : ''}`}
                     style={{
                       top: topPx,
                       height: heightPx,
                       left: `calc(${leftPct}% + 8px)`,
                       width: `calc(${widthPct}% - 26px)`,
+                      zIndex: cardZIndex,
                     }}
                   >
                     <div
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         if (isSplitLayout) {
                           onFocusOccurrence(
                             isFocused ? null : occ.occurrenceKey
                           );
-                        } else if (tabItems.length > 0) {
+                        } else if (tabItems.length > 0 || occ.subEvents.length > 0) {
                           setMobileOverlayOccKey(occ.occurrenceKey);
                         } else {
                           onEditEvent(occ);
@@ -663,36 +1071,71 @@ export const DayView: React.FC<DayViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Sub-events inside block */}
+                      {/* Sub-events inside block (also individual drop targets for To-Dos) */}
                       {occ.subEvents.length > 0 && heightPx >= 64 && (
                         <div className="mt-2 space-y-1 overflow-y-auto pr-1">
-                          {occ.subEvents.map((se) => (
-                            <div
-                              key={se.id}
-                              ref={(el) => {
-                                if (el)
-                                  anchorRefs.current.set(
-                                    `sub::${occ.occurrenceKey}::${se.id}`,
-                                    el
+                          {occ.subEvents.map((se) => {
+                            const isSubDrop =
+                              dropTarget?.type === 'sub' &&
+                              dropTarget.occurrenceKey === occ.occurrenceKey &&
+                              dropTarget.subEventId === se.id;
+                            return (
+                              <div
+                                key={se.id}
+                                ref={(el) => {
+                                  if (el)
+                                    anchorRefs.current.set(
+                                      `sub::${occ.occurrenceKey}::${se.id}`,
+                                      el
+                                    );
+                                  else
+                                    anchorRefs.current.delete(
+                                      `sub::${occ.occurrenceKey}::${se.id}`
+                                    );
+                                }}
+                                onDragOver={(e) => {
+                                  if (!draggingTodoId) return;
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setDropTarget({
+                                    type: 'sub',
+                                    occurrenceKey: occ.occurrenceKey,
+                                    eventId: occ.event.id,
+                                    subEventId: se.id,
+                                  });
+                                }}
+                                onDrop={async (e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  const droppedId =
+                                    draggingTodoId ||
+                                    e.dataTransfer.getData('text/plain');
+                                  setDraggingTodoId(null);
+                                  setDropTarget(null);
+                                  if (!droppedId) return;
+                                  await onReassignTodo(
+                                    droppedId,
+                                    occ.event.id,
+                                    se.id,
+                                    selectedDate
                                   );
-                                else
-                                  anchorRefs.current.delete(
-                                    `sub::${occ.occurrenceKey}::${se.id}`
-                                  );
-                              }}
-                              className="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-xs"
-                              style={{backgroundColor: theme.subEventBg}}
-                            >
-                              <span className="truncate font-medium">{se.title}</span>
-                              {(se.start_time || se.end_time) && (
-                                <span className="font-mono-tabular shrink-0 text-[10px] opacity-85">
-                                  {se.start_time || ''}
-                                  {se.start_time && se.end_time ? '–' : ''}
-                                  {se.end_time || ''}
-                                </span>
-                              )}
-                            </div>
-                          ))}
+                                }}
+                                className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 text-xs transition-all ${
+                                  isSubDrop ? 'ring-2 ring-white bg-black/25' : ''
+                                }`}
+                                style={{backgroundColor: theme.subEventBg}}
+                              >
+                                <span className="truncate font-medium">{se.title}</span>
+                                {(se.start_time || se.end_time) && (
+                                  <span className="font-mono-tabular shrink-0 text-[10px] opacity-85">
+                                    {se.start_time || ''}
+                                    {se.start_time && se.end_time ? '–' : ''}
+                                    {se.end_time || ''}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
 
@@ -709,44 +1152,185 @@ export const DayView: React.FC<DayViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Right-Edge Tabs: Collapse/Expand individual item (Split) OR Open Overlay (Portrait) */}
-                    {tabItems.length > 0 && (
-                      <div className="absolute -right-3.5 top-2 z-20 flex flex-col">
-                        {tabItems.map((item, idx) => {
-                          const isCollapsed = collapsedItemIds.has(item.id);
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (isSplitLayout) {
-                                  toggleCollapseItem(item.id);
-                                } else {
-                                  setMobileOverlayOccKey(occ.occurrenceKey);
-                                }
-                              }}
-                              style={{
-                                backgroundColor: isCollapsed ? '#E2E8F0' : theme.lightBg,
-                                borderColor: theme.surfaceBorder,
-                                color: isCollapsed ? '#64748B' : theme.lightText,
-                                marginTop: idx === 0 ? 0 : -3,
-                              }}
-                              className="flex h-6 w-5 items-center justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5"
-                              title={
-                                isSplitLayout
-                                  ? `${item.title} ${isCollapsed ? 'ausklappen' : 'einklappen'}`
-                                  : `${item.title} öffnen`
+                    {/* Right-Edge Tabs + Quick-Add "+" Button */}
+                    <div className="absolute -right-3.5 top-2 z-20 flex flex-col">
+                      {tabItems.map((item, idx) => {
+                        const isCollapsed = collapsedItemIds.has(item.id);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isSplitLayout) {
+                                toggleCollapseItem(item.id);
+                              } else {
+                                setMobileOverlayOccKey(occ.occurrenceKey);
                               }
+                            }}
+                            style={{
+                              backgroundColor: isCollapsed ? '#E2E8F0' : theme.lightBg,
+                              borderColor: theme.surfaceBorder,
+                              color: isCollapsed ? '#64748B' : theme.lightText,
+                              marginTop: idx === 0 ? 0 : -3,
+                            }}
+                            className="flex h-6 w-5 items-center justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5"
+                            title={
+                              isSplitLayout
+                                ? `${item.title} ${isCollapsed ? 'ausklappen' : 'einklappen'}`
+                                : `${item.title} öffnen`
+                            }
+                          >
+                            {item.kind === 'todo' ? (
+                              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                            ) : (
+                              <FileText className="h-3 w-3" />
+                            )}
+                          </button>
+                        );
+                      })}
+
+                      {/* "+" Quick-Add Tab Button */}
+                      <button
+                        type="button"
+                        data-day-popover-trigger="true"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setAssignPopoverTodoId(null);
+                          if (!isSplitLayout) {
+                            setMobileOverlayOccKey(occ.occurrenceKey);
+                            setMobileQuickTitle('');
+                            setMobileQuickSubId('');
+                            return;
+                          }
+                          if (isQuickAddOpen) {
+                            setQuickAdd(null);
+                          } else {
+                            setQuickAdd({
+                              occurrenceKey: occ.occurrenceKey,
+                              subEventId: '',
+                              title: '',
+                            });
+                          }
+                        }}
+                        style={{
+                          backgroundColor: isQuickAddOpen ? theme.base : '#FFFFFF',
+                          borderColor: theme.surfaceBorder,
+                          color: isQuickAddOpen ? theme.surfaceText : theme.lightText,
+                          marginTop: tabItems.length > 0 ? -3 : 0,
+                        }}
+                        className="flex h-6 w-5 items-center justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5"
+                        title="Neues To-Do für Termin oder Untertermin hinzufügen"
+                        aria-label="To-Do hinzufügen"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+
+                    {/* Quick-Add Popover (Desktop / Split) */}
+                    {isQuickAddOpen && quickAdd && (
+                      <div
+                        data-day-popover="true"
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute left-full top-1 z-50 ml-4 w-64 rounded-xl border bg-white p-3 shadow-2xl"
+                        style={{borderColor: theme.lightBorder}}
+                      >
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span
+                            className="truncate text-xs font-semibold"
+                            style={{color: theme.lightText}}
+                          >
+                            To-Do für {occ.title}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setQuickAdd(null)}
+                            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        <form
+                          className="space-y-2"
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (!quickAdd.title.trim()) return;
+                            await onCreateEventTodo(
+                              occ.event.id,
+                              quickAdd.subEventId || null,
+                              quickAdd.title.trim()
+                            );
+                            setQuickAdd(null);
+                          }}
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={quickAdd.title}
+                            onChange={(e) =>
+                              setQuickAdd((prev) =>
+                                prev ? {...prev, title: e.target.value} : prev
+                              )
+                            }
+                            placeholder="Neues To-Do..."
+                            className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
+                          />
+
+                          {occ.subEvents.length > 0 && (
+                            <div className="space-y-1">
+                              <span className="block text-[10px] font-medium text-slate-500">
+                                Zuweisen an:
+                              </span>
+                              <div className="flex flex-wrap gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setQuickAdd((prev) =>
+                                      prev ? {...prev, subEventId: ''} : prev
+                                    )
+                                  }
+                                  className={`rounded-md border px-2 py-1 text-[11px] font-medium ${
+                                    quickAdd.subEventId === ''
+                                      ? 'border-slate-900 bg-slate-900 text-white'
+                                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  Haupttermin
+                                </button>
+                                {occ.subEvents.map((se) => (
+                                  <button
+                                    key={se.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setQuickAdd((prev) =>
+                                        prev ? {...prev, subEventId: se.id} : prev
+                                      )
+                                    }
+                                    className={`max-w-full truncate rounded-md border px-2 py-1 text-[11px] font-medium ${
+                                      quickAdd.subEventId === se.id
+                                        ? 'border-slate-900 bg-slate-900 text-white'
+                                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {se.title}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="flex justify-end">
+                            <button
+                              type="submit"
+                              disabled={!quickAdd.title.trim()}
+                              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
                             >
-                              {item.kind === 'todo' ? (
-                                <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                              ) : (
-                                <FileText className="h-3 w-3" />
-                              )}
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>Hinzufügen</span>
                             </button>
-                          );
-                        })}
+                          </div>
+                        </form>
                       </div>
                     )}
                   </div>
@@ -758,7 +1342,20 @@ export const DayView: React.FC<DayViewProps> = ({
 
         {/* Right Column: Auto-Expanded Lighter Boxes (Desktop & Mobile Landscape) */}
         {isSplitLayout && (
-          <div className="flex-1 overflow-y-auto bg-slate-50/40 p-4 pl-8 lg:p-6 lg:pl-12">
+          <div
+            ref={rightColumnRef}
+            onClick={(e) => {
+              if (
+                (e.target as HTMLElement).closest(
+                  'button, input, select, a, [data-day-popover="true"], [data-todo-card="true"]'
+                )
+              ) {
+                return;
+              }
+              onFocusOccurrence(null);
+            }}
+            className="flex-1 overflow-y-auto bg-slate-50/40 p-4 pl-8 lg:p-6 lg:pl-12"
+          >
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-xs font-semibold text-slate-500">
                 To-Dos &amp; Anhänge ({rightCards.length})
@@ -792,9 +1389,21 @@ export const DayView: React.FC<DayViewProps> = ({
                       card.todo.id,
                       selectedDate
                     );
+                    const isBeingDragged = draggingTodoId === card.todo.id;
                     return (
                       <div
                         key={card.itemId}
+                        data-todo-card="true"
+                        draggable
+                        onDragStart={(e) => {
+                          setDraggingTodoId(card.todo!.id);
+                          e.dataTransfer.setData('text/plain', card.todo!.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                        }}
+                        onDragEnd={() => {
+                          setDraggingTodoId(null);
+                          setDropTarget(null);
+                        }}
                         ref={(el) => {
                           if (el) cardRefs.current.set(card.itemId, el);
                           else cardRefs.current.delete(card.itemId);
@@ -804,48 +1413,73 @@ export const DayView: React.FC<DayViewProps> = ({
                           borderColor: theme.lightBorder,
                           color: theme.lightText,
                         }}
-                        className={`rounded-xl border px-3 py-2 transition-opacity ${
-                          isDimmed ? 'opacity-45' : 'shadow-2xs'
+                        className={`relative z-20 cursor-grab rounded-xl border px-3 py-2 transition-opacity active:cursor-grabbing ${
+                          isBeingDragged
+                            ? 'opacity-45'
+                            : isDimmed
+                              ? 'opacity-45'
+                              : 'shadow-2xs'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onToggleTodo(card.todo!.id, selectedDate)}
-                            className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
-                          >
-                            <span
-                              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                                done
-                                  ? 'border-blue-600 bg-blue-600 text-white'
-                                  : 'border-current/40 bg-white/80'
-                              }`}
+                          <div className="flex min-w-0 flex-1 items-start gap-2">
+                            <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-35" />
+                            <button
+                              type="button"
+                              onClick={() => onToggleTodo(card.todo!.id, selectedDate)}
+                              className="flex min-w-0 flex-1 items-start gap-2 text-left"
                             >
-                              {done && <Check className="h-3 w-3" />}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div
-                                className={`text-xs font-medium leading-snug ${
-                                  done ? 'line-through opacity-55' : ''
+                              <span
+                                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                  done
+                                    ? 'border-blue-600 bg-blue-600 text-white'
+                                    : 'border-current/40 bg-white/80'
                                 }`}
                               >
-                                {card.todo.title}
+                                {done && <Check className="h-3 w-3" />}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div
+                                  className={`text-xs font-medium leading-snug ${
+                                    done ? 'line-through opacity-55' : ''
+                                  }`}
+                                >
+                                  {card.todo.title}
+                                </div>
+                                <div className="mt-0.5 truncate text-[10px] opacity-75">
+                                  {card.occurrence.title}
+                                  {card.subEventTitle ? ` · ${card.subEventTitle}` : ''}
+                                </div>
                               </div>
-                              <div className="mt-0.5 truncate text-[10px] opacity-75">
-                                {card.occurrence.title}
-                                {card.subEventTitle ? ` · ${card.subEventTitle}` : ''}
-                              </div>
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => toggleCollapseItem(card.itemId)}
-                            className="rounded p-0.5 opacity-60 hover:bg-black/10 hover:opacity-100"
-                            title="Einklappen"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
+                            </button>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              data-day-popover-trigger="true"
+                              onClick={() =>
+                                setAssignPopoverTodoId((prev) =>
+                                  prev === card.todo!.id ? null : card.todo!.id
+                                )
+                              }
+                              className="rounded p-1 opacity-65 hover:bg-black/10 hover:opacity-100"
+                              title="Termin oder Untertermin zuweisen"
+                              aria-label="Zuweisen"
+                            >
+                              <ArrowRightLeft className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleCollapseItem(card.itemId)}
+                              className="rounded p-1 opacity-60 hover:bg-black/10 hover:opacity-100"
+                              title="Einklappen"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
+
+                        {renderAssignPopover(card.todo)}
                       </div>
                     );
                   }
@@ -863,7 +1497,7 @@ export const DayView: React.FC<DayViewProps> = ({
                           borderColor: theme.lightBorder,
                           color: theme.lightText,
                         }}
-                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-opacity ${
+                        className={`relative z-20 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-opacity ${
                           isDimmed ? 'opacity-45' : 'shadow-2xs'
                         }`}
                       >
@@ -915,6 +1549,7 @@ export const DayView: React.FC<DayViewProps> = ({
           onClick={() => setMobileOverlayOccKey(null)}
         >
           <div
+            data-day-popover="true"
             className="w-full max-w-lg rounded-t-3xl bg-white p-5 pb-8 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
@@ -955,7 +1590,69 @@ export const DayView: React.FC<DayViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="max-h-[55vh] space-y-2 overflow-y-auto">
+                  {/* Quick-Add Event Todo inside Mobile Overlay */}
+                  <form
+                    className="mb-3 space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!mobileQuickTitle.trim()) return;
+                      await onCreateEventTodo(
+                        mobileOverlayOcc.event.id,
+                        mobileQuickSubId || null,
+                        mobileQuickTitle.trim()
+                      );
+                      setMobileQuickTitle('');
+                    }}
+                  >
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={mobileQuickTitle}
+                        onChange={(e) => setMobileQuickTitle(e.target.value)}
+                        placeholder="Neues To-Do hinzufügen..."
+                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!mobileQuickTitle.trim()}
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white disabled:opacity-40"
+                        aria-label="Hinzufügen"
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
+                    {mobileOverlayOcc.subEvents.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setMobileQuickSubId('')}
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                            mobileQuickSubId === ''
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-200 bg-white text-slate-700'
+                          }`}
+                        >
+                          Haupttermin
+                        </button>
+                        {mobileOverlayOcc.subEvents.map((se) => (
+                          <button
+                            key={se.id}
+                            type="button"
+                            onClick={() => setMobileQuickSubId(se.id)}
+                            className={`max-w-full truncate rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                              mobileQuickSubId === se.id
+                                ? 'border-slate-900 bg-slate-900 text-white'
+                                : 'border-slate-200 bg-white text-slate-700'
+                            }`}
+                          >
+                            {se.title}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </form>
+
+                  <div className="max-h-[50vh] space-y-2 overflow-y-auto">
                     {mobileOverlayOcc.todos.map((todo) => {
                       const done = isTodoCompletedOnDate(
                         completions,
@@ -964,41 +1661,62 @@ export const DayView: React.FC<DayViewProps> = ({
                       );
                       const sub = todo.sub_event_id ? subMap.get(todo.sub_event_id) : null;
                       return (
-                        <button
+                        <div
                           key={todo.id}
-                          type="button"
-                          onClick={() => onToggleTodo(todo.id, selectedDate)}
                           style={{
                             backgroundColor: theme.lightBg,
                             borderColor: theme.lightBorder,
                             color: theme.lightText,
                           }}
-                          className="flex min-h-[44px] w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left"
+                          className="rounded-xl border px-3 py-2.5"
                         >
-                          <span
-                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border ${
-                              done
-                                ? 'border-blue-600 bg-blue-600 text-white'
-                                : 'border-current/40 bg-white'
-                            }`}
-                          >
-                            {done && <Check className="h-3.5 w-3.5" />}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div
-                              className={`text-sm font-medium ${
-                                done ? 'line-through opacity-55' : ''
-                              }`}
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onToggleTodo(todo.id, selectedDate)}
+                              className="flex min-h-[36px] min-w-0 flex-1 items-center gap-3 text-left"
                             >
-                              {todo.title}
-                            </div>
-                            {sub && (
-                              <div className="text-xs opacity-75">
-                                Unterbereich: {sub.title}
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border ${
+                                  done
+                                    ? 'border-blue-600 bg-blue-600 text-white'
+                                    : 'border-current/40 bg-white'
+                                }`}
+                              >
+                                {done && <Check className="h-3.5 w-3.5" />}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div
+                                  className={`text-sm font-medium ${
+                                    done ? 'line-through opacity-55' : ''
+                                  }`}
+                                >
+                                  {todo.title}
+                                </div>
+                                {sub && (
+                                  <div className="text-xs opacity-75">
+                                    Unterbereich: {sub.title}
+                                  </div>
+                                )}
                               </div>
-                            )}
+                            </button>
+                            <button
+                              type="button"
+                              data-day-popover-trigger="true"
+                              onClick={() =>
+                                setAssignPopoverTodoId((prev) =>
+                                  prev === todo.id ? null : todo.id
+                                )
+                              }
+                              className="shrink-0 rounded-lg p-1.5 opacity-70 hover:bg-black/10 hover:opacity-100"
+                              title="Termin oder Untertermin zuweisen"
+                              aria-label="Zuweisen"
+                            >
+                              <ArrowRightLeft className="h-4 w-4" />
+                            </button>
                           </div>
-                        </button>
+                          {renderAssignPopover(todo)}
+                        </div>
                       );
                     })}
 

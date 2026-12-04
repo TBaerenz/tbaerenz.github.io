@@ -1,4 +1,4 @@
-import React from 'react';
+import React, {useEffect} from 'react';
 import {Repeat, X} from 'lucide-react';
 
 interface SeriesScopeModalProps {
@@ -14,6 +14,15 @@ export const SeriesScopeModal: React.FC<SeriesScopeModalProps> = ({
   onCancel,
   onChoose,
 }) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onCancel]);
+
   if (!isOpen) return null;
 
   return (

@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   FileText,
   Link2,
@@ -28,6 +28,13 @@ import {formatRecurrenceSummary} from '../utils/recurrence';
 import {ColorWheel} from './ColorWheel';
 import {RecurrenceEditor} from './RecurrenceEditor';
 
+interface SaveResult {
+  eventId: string;
+  subEventIds: Record<string, string>;
+  todoIds: Array<string | undefined>;
+  attachmentIds: Array<string | undefined>;
+}
+
 interface EventModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -37,7 +44,7 @@ interface EventModalProps {
   initialEndTime: string;
   editingOccurrence: EventOccurrence | null;
   focusRecurrenceInitially?: boolean;
-  onSave: (payload: SaveEventPayload) => Promise<void>;
+  onSave: (payload: SaveEventPayload) => Promise<SaveResult | undefined>;
   onDelete: (
     occurrence: EventOccurrence,
     scope: 'single' | 'series'
@@ -91,17 +98,109 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [linkSubKey, setLinkSubKey] = useState<string>('');
   const [fileSubKey, setFileSubKey] = useState<string>('');
 
-  const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const recurrenceSectionRef = useRef<HTMLDivElement | null>(null);
+  const savedEventIdRef = useRef<string | undefined>(undefined);
+  const lastSavedSnapshotRef = useRef<string>('');
+  const hydratedRef = useRef<boolean>(false);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const debounceTimerRef = useRef<number | null>(null);
+
+  // Build snapshot string to detect real edits
+  const buildSnapshot = useCallback(
+    (vals: {
+      title: string;
+      dateStr: string;
+      startTime: string;
+      endTime: string;
+      categoryId: string | null;
+      customColor: string | null;
+      recurrence: RecurrenceRule | null;
+      scope: 'single' | 'series';
+      subEvents: SubEventDraft[];
+      todos: EventTodoDraft[];
+      attachments: EventAttachmentDraft[];
+    }) =>
+      JSON.stringify({
+        title: vals.title,
+        dateStr: vals.dateStr,
+        startTime: vals.startTime,
+        endTime: vals.endTime,
+        categoryId: vals.categoryId,
+        customColor: vals.customColor,
+        recurrence: vals.recurrence,
+        scope: vals.scope,
+        subEvents: vals.subEvents.map((s) => ({
+          tempKey: s.tempKey,
+          title: s.title,
+          start_time: s.start_time,
+          end_time: s.end_time,
+        })),
+        todos: vals.todos.map((t) => ({
+          title: t.title,
+          subEventKey: t.subEventKey,
+          recurrence_rule: t.recurrence_rule,
+        })),
+        attachments: vals.attachments.map((a) => ({
+          type: a.type,
+          title: a.title,
+          url: a.url,
+          storage_path: a.storage_path,
+          subEventKey: a.subEventKey,
+          pendingName: a.pendingFile?.name || null,
+          pendingSize: a.pendingFile?.size || null,
+        })),
+      }),
+    []
+  );
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      hydratedRef.current = false;
+      if (debounceTimerRef.current) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      return;
+    }
+
     setErrorMsg(null);
     setOpenTodoRecurrenceIdx(null);
+    setSaveStatus('idle');
+    setNewTodoTitle('');
+    setNewTodoSubKey('');
+    setLinkTitle('');
+    setLinkUrl('');
 
     if (editingOccurrence) {
+      const initSub = editingOccurrence.subEvents.map((se) => ({
+        id: se.id,
+        tempKey: se.id,
+        title: se.title,
+        start_time: se.start_time || '',
+        end_time: se.end_time || '',
+      }));
+      const initTodos = editingOccurrence.todos.map((t) => ({
+        id: t.id,
+        title: t.title,
+        subEventKey: t.sub_event_id,
+        recurrence_rule: t.recurrence_rule,
+      }));
+      const initAtts = editingOccurrence.attachments.map((a) => ({
+        id: a.id,
+        type: a.type,
+        title: a.title,
+        url: a.url,
+        storage_path: a.storage_path,
+        mime_type: a.mime_type,
+        file_size: a.file_size,
+        subEventKey: a.sub_event_id,
+      }));
+
+      savedEventIdRef.current = editingOccurrence.event.id;
       setTitle(editingOccurrence.title);
       setDateStr(editingOccurrence.displayDate);
       setStartTime(minutesToTimeStr(editingOccurrence.startMinutes));
@@ -113,43 +212,32 @@ export const EventModal: React.FC<EventModalProps> = ({
       setShowRecurrence(
         focusRecurrenceInitially || Boolean(editingOccurrence.event.recurrence_rule)
       );
-      setScope(editingOccurrence.isRecurring ? 'series' : 'series');
+      setScope('series');
+      setSubEvents(initSub);
+      setTodos(initTodos);
+      setAttachments(initAtts);
 
-      setSubEvents(
-        editingOccurrence.subEvents.map((se) => ({
-          id: se.id,
-          tempKey: se.id,
-          title: se.title,
-          start_time: se.start_time || '',
-          end_time: se.end_time || '',
-        }))
-      );
-      setTodos(
-        editingOccurrence.todos.map((t) => ({
-          id: t.id,
-          title: t.title,
-          subEventKey: t.sub_event_id,
-          recurrence_rule: t.recurrence_rule,
-        }))
-      );
-      setAttachments(
-        editingOccurrence.attachments.map((a) => ({
-          id: a.id,
-          type: a.type,
-          title: a.title,
-          url: a.url,
-          storage_path: a.storage_path,
-          mime_type: a.mime_type,
-          file_size: a.file_size,
-          subEventKey: a.sub_event_id,
-        }))
-      );
+      lastSavedSnapshotRef.current = buildSnapshot({
+        title: editingOccurrence.title,
+        dateStr: editingOccurrence.displayDate,
+        startTime: minutesToTimeStr(editingOccurrence.startMinutes),
+        endTime: minutesToTimeStr(editingOccurrence.endMinutes),
+        categoryId: editingOccurrence.event.category_id,
+        customColor: editingOccurrence.event.custom_color,
+        recurrence: editingOccurrence.event.recurrence_rule,
+        scope: 'series',
+        subEvents: initSub,
+        todos: initTodos,
+        attachments: initAtts,
+      });
     } else {
+      const defaultCatId = categories[0]?.id ?? null;
+      savedEventIdRef.current = undefined;
       setTitle('');
       setDateStr(initialDate);
       setStartTime(initialStartTime);
       setEndTime(initialEndTime);
-      setCategoryId(categories[0]?.id ?? null);
+      setCategoryId(defaultCatId);
       setCustomColor(null);
       setShowColorWheel(false);
       setRecurrence(null);
@@ -158,7 +246,23 @@ export const EventModal: React.FC<EventModalProps> = ({
       setSubEvents([]);
       setTodos([]);
       setAttachments([]);
+
+      lastSavedSnapshotRef.current = buildSnapshot({
+        title: '',
+        dateStr: initialDate,
+        startTime: initialStartTime,
+        endTime: initialEndTime,
+        categoryId: defaultCatId,
+        customColor: null,
+        recurrence: null,
+        scope: 'series',
+        subEvents: [],
+        todos: [],
+        attachments: [],
+      });
     }
+
+    hydratedRef.current = true;
   }, [
     isOpen,
     editingOccurrence,
@@ -167,6 +271,7 @@ export const EventModal: React.FC<EventModalProps> = ({
     initialEndTime,
     categories,
     focusRecurrenceInitially,
+    buildSnapshot,
   ]);
 
   useEffect(() => {
@@ -176,6 +281,223 @@ export const EventModal: React.FC<EventModalProps> = ({
       }, 60);
     }
   }, [isOpen, focusRecurrenceInitially]);
+
+  const currentSnapshot = useMemo(
+    () =>
+      buildSnapshot({
+        title,
+        dateStr,
+        startTime,
+        endTime,
+        categoryId,
+        customColor,
+        recurrence,
+        scope,
+        subEvents,
+        todos,
+        attachments,
+      }),
+    [
+      buildSnapshot,
+      title,
+      dateStr,
+      startTime,
+      endTime,
+      categoryId,
+      customColor,
+      recurrence,
+      scope,
+      subEvents,
+      todos,
+      attachments,
+    ]
+  );
+
+  // Check if the form is completely empty (if completely empty, do not persist)
+  const hasAnyContent = useMemo(() => {
+    if (title.trim().length > 0) return true;
+    if (subEvents.some((s) => s.title.trim().length > 0)) return true;
+    if (todos.some((t) => t.title.trim().length > 0)) return true;
+    if (attachments.length > 0) return true;
+    return false;
+  }, [title, subEvents, todos, attachments]);
+
+  const persistNow = useCallback(async () => {
+    if (!hydratedRef.current) return;
+    if (!hasAnyContent) return;
+    if (currentSnapshot === lastSavedSnapshotRef.current) return;
+    if (endTime <= startTime) {
+      setErrorMsg('Die Endzeit muss nach der Startzeit liegen.');
+      return;
+    }
+
+    // Require a non-empty title for DB constraint; if user only added sub-items, wait or fallback only if existing
+    const effectiveTitle = title.trim() || (savedEventIdRef.current ? '' : '');
+    if (!effectiveTitle) {
+      // Wait for user to provide title unless they added sub-items — don't throw error while typing
+      return;
+    }
+
+    const snapshotAtStart = currentSnapshot;
+    const payload: SaveEventPayload = {
+      eventId: savedEventIdRef.current,
+      occurrenceDate: editingOccurrence?.originalDate,
+      scope: editingOccurrence?.isRecurring ? scope : 'series',
+      title: effectiveTitle,
+      category_id: categoryId,
+      custom_color: customColor,
+      start_at: dateAndTimeToIso(dateStr, startTime),
+      end_at: dateAndTimeToIso(dateStr, endTime),
+      recurrence_rule: recurrence,
+      subEvents,
+      todos,
+      attachments,
+    };
+
+    const run = saveChainRef.current.then(async () => {
+      setSaveStatus('saving');
+      setErrorMsg(null);
+      try {
+        const res = await onSave(payload);
+        if (res) {
+          savedEventIdRef.current = res.eventId;
+          // Sync newly generated DB IDs back into drafts without clobbering user typing
+          setSubEvents((prev) =>
+            prev.map((se) => {
+              const assigned = res.subEventIds[se.tempKey];
+              return assigned && !se.id ? {...se, id: assigned} : se;
+            })
+          );
+          setTodos((prev) =>
+            prev.map((td, idx) => {
+              const assigned = res.todoIds[idx];
+              return assigned && !td.id ? {...td, id: assigned} : td;
+            })
+          );
+          setAttachments((prev) =>
+            prev.map((att, idx) => {
+              const assigned = res.attachmentIds[idx];
+              if (assigned && (!att.id || att.pendingFile)) {
+                return {...att, id: assigned, pendingFile: undefined};
+              }
+              return att;
+            })
+          );
+        }
+        lastSavedSnapshotRef.current = snapshotAtStart;
+        setSaveStatus('saved');
+      } catch (err) {
+        setSaveStatus('error');
+        setErrorMsg(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.');
+      }
+    });
+
+    saveChainRef.current = run;
+    await run;
+  }, [
+    hasAnyContent,
+    currentSnapshot,
+    endTime,
+    startTime,
+    title,
+    editingOccurrence,
+    scope,
+    categoryId,
+    customColor,
+    dateStr,
+    recurrence,
+    subEvents,
+    todos,
+    attachments,
+    onSave,
+  ]);
+
+  // Debounced auto-save whenever any field changes
+  useEffect(() => {
+    if (!isOpen || !hydratedRef.current) return;
+    if (currentSnapshot === lastSavedSnapshotRef.current) return;
+
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      void persistNow();
+    }, 450);
+
+    return () => {
+      if (debounceTimerRef.current) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [isOpen, currentSnapshot, persistNow]);
+
+  const handleClose = useCallback(async () => {
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    // If user added sub-items/todos/attachments without typing a title, assign a clean default title on close so nothing is lost
+    if (
+      hydratedRef.current &&
+      !title.trim() &&
+      (subEvents.some((s) => s.title.trim()) ||
+        todos.some((t) => t.title.trim()) ||
+        attachments.length > 0) &&
+      endTime > startTime
+    ) {
+      const payload: SaveEventPayload = {
+        eventId: savedEventIdRef.current,
+        occurrenceDate: editingOccurrence?.originalDate,
+        scope: editingOccurrence?.isRecurring ? scope : 'series',
+        title: 'Neuer Termin',
+        category_id: categoryId,
+        custom_color: customColor,
+        start_at: dateAndTimeToIso(dateStr, startTime),
+        end_at: dateAndTimeToIso(dateStr, endTime),
+        recurrence_rule: recurrence,
+        subEvents,
+        todos,
+        attachments,
+      };
+      try {
+        await onSave(payload);
+      } catch {
+        // Ignore on close if failed
+      }
+    } else {
+      await persistNow();
+    }
+    onClose();
+  }, [
+    title,
+    subEvents,
+    todos,
+    attachments,
+    endTime,
+    startTime,
+    editingOccurrence,
+    scope,
+    categoryId,
+    customColor,
+    dateStr,
+    recurrence,
+    onSave,
+    persistNow,
+    onClose,
+  ]);
+
+  // Close on Escape key
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        void handleClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, handleClose]);
 
   const activeColorHex = useMemo(() => {
     if (customColor) return customColor;
@@ -262,45 +584,10 @@ export const EventModal: React.FC<EventModalProps> = ({
     e.target.value = '';
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim()) {
-      setErrorMsg('Bitte einen Titel für den Termin eingeben.');
-      return;
-    }
-    if (endTime <= startTime) {
-      setErrorMsg('Die Endzeit muss nach der Startzeit liegen.');
-      return;
-    }
-    setErrorMsg(null);
-    setSaving(true);
-    try {
-      await onSave({
-        eventId: editingOccurrence?.event.id,
-        occurrenceDate: editingOccurrence?.originalDate,
-        scope: editingOccurrence?.isRecurring ? scope : 'series',
-        title: title.trim(),
-        category_id: categoryId,
-        custom_color: customColor,
-        start_at: dateAndTimeToIso(dateStr, startTime),
-        end_at: dateAndTimeToIso(dateStr, endTime),
-        recurrence_rule: recurrence,
-        subEvents,
-        todos,
-        attachments,
-      });
-      onClose();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-xs sm:p-6"
-      onClick={onClose}
+      onClick={() => void handleClose()}
     >
       <div
         className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
@@ -317,12 +604,20 @@ export const EventModal: React.FC<EventModalProps> = ({
               style={{backgroundColor: theme.surfaceBg, borderColor: theme.surfaceBorder}}
             />
             <h2 className="text-base font-bold text-slate-900">
-              {editingOccurrence ? 'Termin bearbeiten' : 'Neuer Termin'}
+              {editingOccurrence || savedEventIdRef.current
+                ? 'Termin bearbeiten'
+                : 'Neuer Termin'}
             </h2>
+            {saveStatus === 'saving' && (
+              <span className="text-xs text-slate-500">· Speichert…</span>
+            )}
+            {saveStatus === 'saved' && (
+              <span className="text-xs text-slate-500">· Gespeichert</span>
+            )}
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => void handleClose()}
             className="rounded-lg p-1.5 text-slate-500 hover:bg-white/80 hover:text-slate-900"
             aria-label="Schließen"
           >
@@ -331,14 +626,14 @@ export const EventModal: React.FC<EventModalProps> = ({
         </div>
 
         {/* Body */}
-        <form onSubmit={handleSubmit} className="flex-1 space-y-5 overflow-y-auto p-5">
+        <div className="flex-1 space-y-5 overflow-y-auto p-5">
           {errorMsg && (
             <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
               {errorMsg}
             </div>
           )}
 
-          {/* Recurring Scope Switcher when editing an existing recurring event */}
+          {/* Recurring Scope Switcher */}
           {editingOccurrence?.isRecurring && (
             <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3">
               <div className="mb-1.5 text-xs font-semibold text-blue-950">
@@ -561,7 +856,7 @@ export const EventModal: React.FC<EventModalProps> = ({
             </div>
           )}
 
-          {/* Sub-Events, Todos & Attachments (only for series/master editing) */}
+          {/* Sub-Events, Todos & Attachments */}
           {(!editingOccurrence?.isRecurring || scope === 'series') && (
             <>
               {/* Unterbereiche */}
@@ -787,7 +1082,6 @@ export const EventModal: React.FC<EventModalProps> = ({
                   Anhänge (Links &amp; Dokumente, {attachments.length})
                 </span>
 
-                {/* Add Link */}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
                   <input
                     type="text"
@@ -887,14 +1181,14 @@ export const EventModal: React.FC<EventModalProps> = ({
             </>
           )}
 
-          {/* Footer Actions */}
+          {/* Footer Actions (Auto-save active — no Save button) */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
             {editingOccurrence ? (
               <button
                 type="button"
-                disabled={saving}
+                disabled={deleting}
                 onClick={async () => {
-                  setSaving(true);
+                  setDeleting(true);
                   try {
                     await onDelete(
                       editingOccurrence,
@@ -902,7 +1196,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                     );
                     onClose();
                   } finally {
-                    setSaving(false);
+                    setDeleting(false);
                   }
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-100"
@@ -915,27 +1209,24 @@ export const EventModal: React.FC<EventModalProps> = ({
                 </span>
               </button>
             ) : (
-              <span />
+              <span className="text-xs text-slate-400">
+                {hasAnyContent
+                  ? title.trim()
+                    ? 'Änderungen werden automatisch gespeichert'
+                    : 'Titel ergänzen zum Speichern'
+                  : 'Leere Termine werden nicht gespeichert'}
+              </span>
             )}
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-              >
-                Abbrechen
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="rounded-xl bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {saving ? 'Speichern...' : 'Speichern'}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => void handleClose()}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Schließen
+            </button>
           </div>
-        </form>
+        </div>
       </div>
     </div>
   );

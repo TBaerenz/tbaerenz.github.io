@@ -1,120 +1,339 @@
-import React, {useMemo, useState} from 'react';
-import {Check, ChevronLeft, ChevronRight, Plus, Repeat, Trash2} from 'lucide-react';
-import type {EventOccurrence, TodoCompletion, TodoItem} from '../types/planner';
-import {addDays, formatGermanDateFull, toLocalDateStr} from '../utils/date';
-import {getLooseTodosForDate, isTodoCompletedOnDate} from '../utils/recurrence';
+import React, {useEffect, useMemo, useState} from 'react';
+import {
+  ArrowRightLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  Repeat,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  AttachmentItem,
+  CalendarEvent,
+  Category,
+  EventException,
+  EventOccurrence,
+  SubEvent,
+  TodoCompletion,
+  TodoItem,
+} from '../types/planner';
+import {
+  addDays,
+  formatDayNumber,
+  formatGermanDateFull,
+  formatWeekdayShort,
+  parseLocalDate,
+  toLocalDateStr,
+} from '../utils/date';
+import {
+  expandEventsForDates,
+  getLooseTodosForDate,
+  isTodoCompletedOnDate,
+} from '../utils/recurrence';
+
+type ScopeMode = 'day' | 'multi' | 'range' | 'all';
 
 interface TodoListViewProps {
   selectedDate: string;
   onSelectDate: (dateStr: string) => void;
-  occurrences: EventOccurrence[];
+  events: CalendarEvent[];
+  exceptions: EventException[];
+  categories: Category[];
+  subEvents: SubEvent[];
+  attachments: AttachmentItem[];
   allTodos: TodoItem[];
   completions: TodoCompletion[];
   onToggleTodo: (todoId: string, dateStr: string) => void;
   onQuickAddLooseTodo: (title: string, dateStr: string) => Promise<void>;
   onDeleteLooseTodo: (todoId: string) => Promise<void>;
+  onReassignTodo: (
+    todoId: string,
+    targetEventId: string | null,
+    targetSubEventId: string | null,
+    fallbackDueDate?: string
+  ) => Promise<void>;
 }
 
 interface UnifiedTodoRow {
+  rowKey: string;
   todo: TodoItem;
+  dateStr: string;
   sourceLabel: string;
   subLabel: string | null;
   colorHex: string;
   isLoose: boolean;
 }
 
+function buildDateSequence(startStr: string, endStr: string, maxDays = 180): string[] {
+  if (!startStr || !endStr || endStr < startStr) return startStr ? [startStr] : [];
+  const res: string[] = [];
+  let cur = startStr;
+  for (let i = 0; i < maxDays; i++) {
+    res.push(cur);
+    if (cur === endStr) break;
+    cur = addDays(cur, 1);
+  }
+  return res;
+}
+
 export const TodoListView: React.FC<TodoListViewProps> = ({
   selectedDate,
   onSelectDate,
-  occurrences,
+  events,
+  exceptions,
+  categories,
+  subEvents,
+  attachments,
   allTodos,
   completions,
   onToggleTodo,
   onQuickAddLooseTodo,
   onDeleteLooseTodo,
+  onReassignTodo,
 }) => {
   const todayStr = toLocalDateStr(new Date());
+  const [scopeMode, setScopeMode] = useState<ScopeMode>('day');
+  const [multiDaysCount, setMultiDaysCount] = useState<3 | 7 | 14>(7);
+  const [rangeStart, setRangeStart] = useState<string>(selectedDate);
+  const [rangeEnd, setRangeEnd] = useState<string>(() => addDays(selectedDate, 6));
+
   const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
   const [quickTitle, setQuickTitle] = useState('');
+  const [assignRowKey, setAssignRowKey] = useState<string | null>(null);
+
+  // Close assign popover on outside click or Escape
+  useEffect(() => {
+    if (!assignRowKey) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest('[data-list-popover="true"]') ||
+        target.closest('[data-list-popover-trigger="true"]')
+      ) {
+        return;
+      }
+      setAssignRowKey(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAssignRowKey(null);
+    };
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [assignRowKey]);
+
+  const scopeDates = useMemo<string[]>(() => {
+    if (scopeMode === 'day') return [selectedDate];
+    if (scopeMode === 'multi') {
+      return Array.from({length: multiDaysCount}, (_, i) => addDays(selectedDate, i));
+    }
+    if (scopeMode === 'range') {
+      return buildDateSequence(rangeStart, rangeEnd, 180);
+    }
+    // 'all': combine explicit dates of all non-recurring items + a rolling window (-7d..+30d) for recurring items
+    const dateSet = new Set<string>();
+    for (let i = -7; i <= 30; i++) {
+      dateSet.add(addDays(todayStr, i));
+    }
+    for (const ev of events) {
+      if (!ev.recurrence_rule) {
+        dateSet.add(toLocalDateStr(new Date(ev.start_at)));
+      }
+    }
+    for (const ex of exceptions) {
+      if (!ex.is_deleted && ex.override_start_at) {
+        dateSet.add(toLocalDateStr(new Date(ex.override_start_at)));
+      }
+    }
+    for (const t of allTodos) {
+      if (t.event_id === null && !t.recurrence_rule && t.due_date) {
+        dateSet.add(t.due_date);
+      }
+    }
+    return Array.from(dateSet).sort();
+  }, [scopeMode, selectedDate, multiDaysCount, rangeStart, rangeEnd, todayStr, events, exceptions, allTodos]);
+
+  const expandedOccurrences = useMemo<EventOccurrence[]>(() => {
+    return expandEventsForDates(
+      events,
+      exceptions,
+      categories,
+      subEvents,
+      allTodos,
+      attachments,
+      scopeDates
+    );
+  }, [events, exceptions, categories, subEvents, allTodos, attachments, scopeDates]);
+
+  const occurrencesByDate = useMemo(() => {
+    const map = new Map<string, EventOccurrence[]>();
+    for (const occ of expandedOccurrences) {
+      const list = map.get(occ.displayDate) || [];
+      list.push(occ);
+      map.set(occ.displayDate, list);
+    }
+    for (const [, list] of map) {
+      list.sort((a, b) => a.startMinutes - b.startMinutes);
+    }
+    return map;
+  }, [expandedOccurrences]);
 
   const rows = useMemo<UnifiedTodoRow[]>(() => {
     const list: UnifiedTodoRow[] = [];
-    const dayOccs = occurrences
-      .filter((o) => o.displayDate === selectedDate)
-      .sort((a, b) => a.startMinutes - b.startMinutes);
 
-    for (const occ of dayOccs) {
-      const subMap = new Map(occ.subEvents.map((s) => [s.id, s]));
-      for (const t of occ.todos) {
-        const sub = t.sub_event_id ? subMap.get(t.sub_event_id) : null;
+    for (const d of scopeDates) {
+      const dayOccs = occurrencesByDate.get(d) || [];
+      for (const occ of dayOccs) {
+        const subMap = new Map(occ.subEvents.map((s) => [s.id, s]));
+        for (const t of occ.todos) {
+          const sub = t.sub_event_id ? subMap.get(t.sub_event_id) : null;
+          list.push({
+            rowKey: `${d}::${occ.occurrenceKey}::${t.id}`,
+            todo: t,
+            dateStr: d,
+            sourceLabel: occ.title,
+            subLabel: sub ? sub.title : null,
+            colorHex: occ.colorHex,
+            isLoose: false,
+          });
+        }
+      }
+
+      const loose = getLooseTodosForDate(allTodos, d);
+      for (const t of loose) {
         list.push({
+          rowKey: `${d}::loose::${t.id}`,
           todo: t,
-          sourceLabel: occ.title,
-          subLabel: sub ? sub.title : null,
-          colorHex: occ.colorHex,
-          isLoose: false,
+          dateStr: d,
+          sourceLabel: 'Tages-To-Do',
+          subLabel: null,
+          colorHex: '#475569',
+          isLoose: true,
         });
       }
     }
 
-    const loose = getLooseTodosForDate(allTodos, selectedDate);
-    for (const t of loose) {
-      list.push({
-        todo: t,
-        sourceLabel: 'Tages-To-Do',
-        subLabel: null,
-        colorHex: '#475569',
-        isLoose: true,
-      });
+    // In 'all' mode, also include any undated loose To-Dos if present
+    if (scopeMode === 'all') {
+      const undatedLoose = allTodos.filter((t) => t.event_id === null && !t.due_date);
+      for (const t of undatedLoose) {
+        list.push({
+          rowKey: `undated::loose::${t.id}`,
+          todo: t,
+          dateStr: todayStr,
+          sourceLabel: 'Ohne Datum',
+          subLabel: null,
+          colorHex: '#475569',
+          isLoose: true,
+        });
+      }
     }
 
     return list;
-  }, [occurrences, allTodos, selectedDate]);
+  }, [scopeDates, occurrencesByDate, allTodos, scopeMode, todayStr]);
 
   const filteredRows = useMemo(() => {
     return rows.filter((row) => {
-      const done = isTodoCompletedOnDate(completions, row.todo.id, selectedDate);
+      const done = isTodoCompletedOnDate(completions, row.todo.id, row.dateStr);
       if (filter === 'open') return !done;
       if (filter === 'done') return done;
       return true;
     });
-  }, [rows, completions, selectedDate, filter]);
+  }, [rows, completions, filter]);
 
   const doneCount = rows.filter((r) =>
-    isTodoCompletedOnDate(completions, r.todo.id, selectedDate)
+    isTodoCompletedOnDate(completions, r.todo.id, r.dateStr)
   ).length;
+
+  const groupedByDate = useMemo(() => {
+    const groups: Array<{dateStr: string; items: UnifiedTodoRow[]}> = [];
+    const map = new Map<string, UnifiedTodoRow[]>();
+    for (const r of filteredRows) {
+      const arr = map.get(r.dateStr);
+      if (arr) {
+        arr.push(r);
+      } else {
+        const next = [r];
+        map.set(r.dateStr, next);
+        groups.push({dateStr: r.dateStr, items: next});
+      }
+    }
+    return groups;
+  }, [filteredRows]);
+
+  const headingLabel = useMemo(() => {
+    if (scopeMode === 'day') return formatGermanDateFull(selectedDate);
+    if (scopeMode === 'multi') {
+      const endStr = addDays(selectedDate, multiDaysCount - 1);
+      const startD = parseLocalDate(selectedDate);
+      const endD = parseLocalDate(endStr);
+      const f = new Intl.DateTimeFormat('de-DE', {day: 'numeric', month: 'short'}).format(startD);
+      const l = new Intl.DateTimeFormat('de-DE', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      }).format(endD);
+      return `${multiDaysCount} Tage · ${f} – ${l}`;
+    }
+    if (scopeMode === 'range') {
+      const startD = parseLocalDate(rangeStart);
+      const endD = parseLocalDate(rangeEnd >= rangeStart ? rangeEnd : rangeStart);
+      const f = new Intl.DateTimeFormat('de-DE', {day: 'numeric', month: 'short'}).format(startD);
+      const l = new Intl.DateTimeFormat('de-DE', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      }).format(endD);
+      return `Zeitraum · ${f} – ${l}`;
+    }
+    return 'Alle To-Dos';
+  }, [scopeMode, selectedDate, multiDaysCount, rangeStart, rangeEnd]);
+
+  const stepAmount = scopeMode === 'multi' ? multiDaysCount : 1;
 
   return (
     <div className="h-full overflow-y-auto bg-slate-50/50">
       <div className="mx-auto max-w-3xl px-4 py-6 pb-24 sm:px-6">
-        {/* Date & Filter Bar */}
+        {/* Scope Mode & Status Filter Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onSelectDate(addDays(selectedDate, -1))}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              aria-label="Vorheriger Tag"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectDate(todayStr)}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Heute
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectDate(addDays(selectedDate, 1))}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              aria-label="Nächster Tag"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
+          {/* Scope Selector */}
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+            {(
+              [
+                {key: 'day', label: 'Tag'},
+                {key: 'multi', label: 'Mehrere Tage'},
+                {key: 'range', label: 'Zeitraum'},
+                {key: 'all', label: 'Alles'},
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => {
+                  setScopeMode(opt.key);
+                  if (opt.key === 'range') {
+                    setRangeStart(selectedDate);
+                    setRangeEnd(addDays(selectedDate, 6));
+                  }
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  scopeMode === opt.key
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
 
+          {/* Status Filter */}
           <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
             {(
               [
@@ -139,11 +358,91 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           </div>
         </div>
 
-        <div className="mt-5 flex items-baseline justify-between">
+        {/* Date Stepper / Multi-Day / Custom Range Controls */}
+        {scopeMode !== 'all' && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            {(scopeMode === 'day' || scopeMode === 'multi') && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onSelectDate(addDays(selectedDate, -stepAmount))}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  aria-label="Zurück"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectDate(todayStr)}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Heute
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectDate(addDays(selectedDate, stepAmount))}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  aria-label="Weiter"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            {scopeMode === 'multi' && (
+              <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5">
+                {([3, 7, 14] as const).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setMultiDaysCount(n)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                      multiDaysCount === n
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {n} Tage
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {scopeMode === 'range' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                  <span>Von</span>
+                  <input
+                    type="date"
+                    value={rangeStart}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRangeStart(val);
+                      if (val && rangeEnd < val) setRangeEnd(val);
+                    }}
+                    className="font-mono-tabular rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                  <span>Bis</span>
+                  <input
+                    type="date"
+                    value={rangeEnd}
+                    min={rangeStart}
+                    onChange={(e) => setRangeEnd(e.target.value)}
+                    className="font-mono-tabular rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="mt-5 flex items-baseline justify-between gap-2">
           <h2 className="text-xl font-bold tracking-tight text-slate-900">
-            {formatGermanDateFull(selectedDate)}
+            {headingLabel}
           </h2>
-          <span className="font-mono-tabular text-xs font-medium text-slate-500">
+          <span className="font-mono-tabular shrink-0 text-xs font-medium text-slate-500">
             {doneCount} / {rows.length} erledigt
           </span>
         </div>
@@ -154,7 +453,8 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           onSubmit={async (e) => {
             e.preventDefault();
             if (!quickTitle.trim()) return;
-            await onQuickAddLooseTodo(quickTitle.trim(), selectedDate);
+            const targetDate = scopeMode === 'range' ? rangeStart : selectedDate;
+            await onQuickAddLooseTodo(quickTitle.trim(), targetDate);
             setQuickTitle('');
           }}
         >
@@ -167,7 +467,7 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           />
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 whitespace-nowrap"
           >
             <Plus className="h-4 w-4" />
             <span>Hinzufügen</span>
@@ -175,83 +475,241 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
         </form>
 
         {/* Checklist */}
-        <div className="mt-5 divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+        <div className="mt-5 overflow-hidden rounded-2xl border border-slate-200 bg-white">
           {filteredRows.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-400">
               {rows.length === 0
-                ? 'Für diesen Tag stehen keine To-Dos an.'
+                ? 'Für den gewählten Zeitraum stehen keine To-Dos an.'
                 : 'Keine To-Dos passend zum gewählten Filter.'}
             </div>
           ) : (
-            filteredRows.map((row) => {
-              const done = isTodoCompletedOnDate(completions, row.todo.id, selectedDate);
-              return (
-                <div
-                  key={`${row.todo.id}-${row.sourceLabel}`}
-                  className="flex min-h-[56px] items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50/80"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onToggleTodo(row.todo.id, selectedDate)}
-                    className="flex min-w-0 flex-1 items-center gap-3.5 text-left"
-                  >
-                    <span
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                        done
-                          ? 'border-blue-600 bg-blue-600 text-white'
-                          : 'border-slate-300 bg-white'
-                      }`}
-                    >
-                      {done && <Check className="h-3.5 w-3.5" />}
-                    </span>
+            <div className="divide-y divide-slate-200">
+              {groupedByDate.map((group) => {
+                const dayOccs = occurrencesByDate.get(group.dateStr) || [];
+                const showDateHeader = scopeMode !== 'day';
 
-                    <span
-                      className="h-3 w-3 shrink-0 rounded-full"
-                      style={{backgroundColor: row.colorHex}}
-                    />
-
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className={`text-sm font-medium ${
-                          done ? 'text-slate-400 line-through' : 'text-slate-900'
-                        }`}
-                      >
-                        {row.todo.title}
+                return (
+                  <div key={group.dateStr} className="divide-y divide-slate-100">
+                    {showDateHeader && (
+                      <div className="flex items-center justify-between bg-slate-50/90 px-4 py-2 text-xs font-semibold text-slate-600">
+                        <span>
+                          {formatWeekdayShort(group.dateStr)}, {formatDayNumber(group.dateStr)}.{' '}
+                          {new Intl.DateTimeFormat('de-DE', {
+                            month: 'long',
+                            year: 'numeric',
+                          }).format(parseLocalDate(group.dateStr))}
+                        </span>
+                        <span className="font-mono-tabular text-[11px] font-medium text-slate-400">
+                          {group.items.length}
+                        </span>
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
-                        <span className="truncate">{row.sourceLabel}</span>
-                        {row.subLabel && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="truncate">{row.subLabel}</span>
-                          </>
-                        )}
-                        {row.todo.recurrence_rule && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1 text-blue-600">
-                              <Repeat className="h-3 w-3" />
-                              Wiederholend
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </button>
+                    )}
 
-                  {row.isLoose && (
-                    <button
-                      type="button"
-                      onClick={() => onDeleteLooseTodo(row.todo.id)}
-                      className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                      title="To-Do löschen"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-              );
-            })
+                    {group.items.map((row) => {
+                      const done = isTodoCompletedOnDate(
+                        completions,
+                        row.todo.id,
+                        row.dateStr
+                      );
+                      const isAssignOpen = assignRowKey === row.rowKey;
+
+                      return (
+                        <div key={row.rowKey} className="relative px-4 py-3 hover:bg-slate-50/80">
+                          <div className="flex min-h-[44px] items-center justify-between gap-3">
+                            <button
+                              type="button"
+                              onClick={() => onToggleTodo(row.todo.id, row.dateStr)}
+                              className="flex min-w-0 flex-1 items-center gap-3.5 text-left"
+                            >
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                                  done
+                                    ? 'border-blue-600 bg-blue-600 text-white'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                              >
+                                {done && <Check className="h-3.5 w-3.5" />}
+                              </span>
+
+                              <span
+                                className="h-3 w-3 shrink-0 rounded-full"
+                                style={{backgroundColor: row.colorHex}}
+                              />
+
+                              <div className="min-w-0 flex-1">
+                                <div
+                                  className={`text-sm font-medium ${
+                                    done ? 'text-slate-400 line-through' : 'text-slate-900'
+                                  }`}
+                                >
+                                  {row.todo.title}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                                  <span className="truncate">{row.sourceLabel}</span>
+                                  {row.subLabel && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="truncate">{row.subLabel}</span>
+                                    </>
+                                  )}
+                                  {row.todo.recurrence_rule && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="inline-flex items-center gap-1 text-blue-600">
+                                        <Repeat className="h-3 w-3" />
+                                        Wiederholend
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </button>
+
+                            <div className="flex shrink-0 items-center gap-1">
+                              {/* Icon-only Reassign Button */}
+                              <button
+                                type="button"
+                                data-list-popover-trigger="true"
+                                onClick={() =>
+                                  setAssignRowKey((prev) =>
+                                    prev === row.rowKey ? null : row.rowKey
+                                  )
+                                }
+                                className="rounded-lg p-2 text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
+                                title="Termin oder Untertermin zuweisen"
+                                aria-label="Zuweisen"
+                              >
+                                <ArrowRightLeft className="h-4 w-4" />
+                              </button>
+
+                              {row.isLoose && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteLooseTodo(row.todo.id)}
+                                  className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                  title="To-Do löschen"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Target Picker Popover */}
+                          {isAssignOpen && (
+                            <div
+                              data-list-popover="true"
+                              className="mt-2 rounded-xl border border-slate-200 bg-slate-50 p-2 text-xs shadow-sm"
+                            >
+                              <div className="mb-1 flex items-center justify-between px-1">
+                                <span className="text-[10px] font-semibold text-slate-500">
+                                  Termin / Untertermin zuweisen
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setAssignRowKey(null)}
+                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </div>
+                              <div className="max-h-48 space-y-0.5 overflow-y-auto">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await onReassignTodo(
+                                      row.todo.id,
+                                      null,
+                                      null,
+                                      row.dateStr
+                                    );
+                                    setAssignRowKey(null);
+                                  }}
+                                  className={`flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-white ${
+                                    row.todo.event_id === null
+                                      ? 'font-semibold text-blue-600'
+                                      : 'text-slate-700'
+                                  }`}
+                                >
+                                  <span>Loses Tages-To-Do</span>
+                                  {row.todo.event_id === null && <Check className="h-3 w-3" />}
+                                </button>
+
+                                {dayOccs.length === 0 ? (
+                                  <div className="px-2 py-1 text-[11px] text-slate-400">
+                                    Keine Termine an diesem Tag.
+                                  </div>
+                                ) : (
+                                  dayOccs.map((occ) => {
+                                    const isCurEv =
+                                      row.todo.event_id === occ.event.id &&
+                                      row.todo.sub_event_id === null;
+                                    return (
+                                      <div key={occ.occurrenceKey} className="space-y-0.5">
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            await onReassignTodo(
+                                              row.todo.id,
+                                              occ.event.id,
+                                              null,
+                                              row.dateStr
+                                            );
+                                            setAssignRowKey(null);
+                                          }}
+                                          className={`flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-white ${
+                                            isCurEv
+                                              ? 'font-semibold text-blue-600'
+                                              : 'font-medium text-slate-800'
+                                          }`}
+                                        >
+                                          <span className="truncate">{occ.title}</span>
+                                          {isCurEv && <Check className="h-3 w-3 shrink-0" />}
+                                        </button>
+                                        {occ.subEvents.map((se) => {
+                                          const isCurSub =
+                                            row.todo.event_id === occ.event.id &&
+                                            row.todo.sub_event_id === se.id;
+                                          return (
+                                            <button
+                                              key={se.id}
+                                              type="button"
+                                              onClick={async () => {
+                                                await onReassignTodo(
+                                                  row.todo.id,
+                                                  occ.event.id,
+                                                  se.id,
+                                                  row.dateStr
+                                                );
+                                                setAssignRowKey(null);
+                                              }}
+                                              className={`flex w-full items-center justify-between rounded py-0.5 pl-5 pr-2 text-left hover:bg-white ${
+                                                isCurSub
+                                                  ? 'font-semibold text-blue-600'
+                                                  : 'text-slate-600'
+                                              }`}
+                                            >
+                                              <span className="truncate">↳ {se.title}</span>
+                                              {isCurSub && (
+                                                <Check className="h-3 w-3 shrink-0" />
+                                              )}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       </div>
