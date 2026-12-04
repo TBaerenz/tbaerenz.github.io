@@ -451,7 +451,7 @@ export const DayView: React.FC<DayViewProps> = ({
       if (createDrag) {
         const s = Math.min(createDrag.startMinutes, createDrag.currentMinutes);
         const rawE = Math.max(createDrag.startMinutes, createDrag.currentMinutes);
-        const e = Math.max(s + 30, rawE === s ? s + 60 : rawE);
+        const e = Math.max(s + 15, rawE === s ? s + 15 : rawE);
         onCreateEventAt(
           selectedDate,
           minutesToTimeStr(s),
@@ -902,9 +902,9 @@ export const DayView: React.FC<DayViewProps> = ({
                         60) *
                       hourHeight,
                     height: Math.max(
-                      24,
+                      16,
                       (Math.max(
-                        30,
+                        15,
                         Math.abs(createDrag.currentMinutes - createDrag.startMinutes)
                       ) /
                         60) *
@@ -920,7 +920,7 @@ export const DayView: React.FC<DayViewProps> = ({
                     {minutesToTimeStr(
                       Math.max(
                         Math.min(createDrag.startMinutes, createDrag.currentMinutes) +
-                          30,
+                          15,
                         Math.max(createDrag.startMinutes, createDrag.currentMinutes)
                       )
                     )}
@@ -933,7 +933,7 @@ export const DayView: React.FC<DayViewProps> = ({
                 const endMins = isResizing ? resizeDrag.endMinutes : occ.endMinutes;
                 const topPx = (occ.startMinutes / 60) * hourHeight;
                 const heightPx = Math.max(
-                  36,
+                  20,
                   ((endMins - occ.startMinutes) / 60) * hourHeight
                 );
                 const theme = computeEventTheme(occ.colorHex);
@@ -1546,7 +1546,9 @@ export const DayView: React.FC<DayViewProps> = ({
       {!isSplitLayout && mobileOverlayOcc && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-xs"
-          onClick={() => setMobileOverlayOccKey(null)}
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) setMobileOverlayOccKey(null);
+          }}
         >
           <div
             data-day-popover="true"

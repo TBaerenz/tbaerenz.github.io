@@ -182,6 +182,16 @@ export const WeekView: React.FC<WeekViewProps> = ({
   const [openLooseDay, setOpenLooseDay] = useState<string | null>(null);
   const [looseInput, setLooseInput] = useState('');
   const [drag, setDrag] = useState<DragInteraction | null>(null);
+  const [pointerActive, setPointerActive] = useState(false);
+  const pendingCreateRef = useRef<{
+    dayIndex: number;
+    dateStr: string;
+    startClientX: number;
+    startClientY: number;
+    startMinutes: number;
+    timerId: number;
+    activated: boolean;
+  } | null>(null);
   const initialScrollDoneRef = useRef(false);
 
   useEffect(() => {
@@ -261,9 +271,28 @@ export const WeekView: React.FC<WeekViewProps> = ({
   };
 
   useEffect(() => {
-    if (!drag) return;
+    if (!drag && !pointerActive) return;
 
     const handlePointerMove = (e: PointerEvent) => {
+      if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
+        const dx = Math.abs(e.clientX - pendingCreateRef.current.startClientX);
+        const dy = Math.abs(e.clientY - pendingCreateRef.current.startClientY);
+        if (dx > 6 || dy > 6) {
+          window.clearTimeout(pendingCreateRef.current.timerId);
+          pendingCreateRef.current.activated = true;
+          const p = pendingCreateRef.current;
+          setDrag({
+            mode: 'create',
+            dayIndex: p.dayIndex,
+            startMinutes: p.startMinutes,
+            currentMinutes: yToMinutes(e.clientY),
+          });
+        }
+        return;
+      }
+
+      if (!drag) return;
+
       if (drag.mode === 'zoom') {
         const dy = e.clientY - drag.startClientY;
         const nextHeight = Math.max(28, Math.min(140, Math.round(drag.startHourHeight + dy * 0.45)));
@@ -320,6 +349,19 @@ export const WeekView: React.FC<WeekViewProps> = ({
     };
 
     const handlePointerUp = () => {
+      if (pendingCreateRef.current) {
+        const {activated, dateStr, timerId} = pendingCreateRef.current;
+        window.clearTimeout(timerId);
+        pendingCreateRef.current = null;
+        setPointerActive(false);
+        if (!activated) {
+          onOpenDay(dateStr);
+          return;
+        }
+      }
+
+      if (!drag) return;
+
       if (drag.mode === 'zoom') {
         setDrag(null);
         return;
@@ -328,7 +370,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
       if (drag.mode === 'create') {
         const startM = Math.min(drag.startMinutes, drag.currentMinutes);
         const rawEndM = Math.max(drag.startMinutes, drag.currentMinutes);
-        const endM = Math.max(startM + 30, rawEndM === startM ? startM + 60 : rawEndM);
+        const endM = Math.max(startM + 15, rawEndM === startM ? startM + 15 : rawEndM);
         const dateStr = displayedDates[drag.dayIndex];
         if (dateStr) {
           onCreateEventAt(
@@ -474,7 +516,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
           return (
             <div
               key={dateStr}
-              className="relative flex items-center justify-between gap-1 border-r border-slate-200/80 px-2 py-2 last:border-r-0"
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest('button, [data-week-popover="true"]')) {
+                  return;
+                }
+                onOpenDay(dateStr);
+              }}
+              className="relative flex cursor-pointer items-center justify-between gap-1 border-r border-slate-200/80 px-2 py-2 transition-colors hover:bg-slate-100/70 last:border-r-0"
             >
               <button
                 type="button"
@@ -733,7 +781,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
             return (
               <div
                 key={dateStr}
-                className={`relative border-r border-slate-200/80 last:border-r-0 ${
+                className={`relative cursor-pointer border-r border-slate-200/80 last:border-r-0 ${
                   isToday ? 'bg-blue-50/20' : ''
                 }`}
                 onPointerDown={(e) => {
@@ -748,12 +796,29 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     return;
                   }
                   const startM = yToMinutes(e.clientY);
-                  setDrag({
-                    mode: 'create',
+                  const startClientX = e.clientX;
+                  const startClientY = e.clientY;
+                  const timerId = window.setTimeout(() => {
+                    if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
+                      pendingCreateRef.current.activated = true;
+                      setDrag({
+                        mode: 'create',
+                        dayIndex,
+                        startMinutes: startM,
+                        currentMinutes: startM,
+                      });
+                    }
+                  }, 350);
+                  pendingCreateRef.current = {
                     dayIndex,
+                    dateStr,
+                    startClientX,
+                    startClientY,
                     startMinutes: startM,
-                    currentMinutes: startM,
-                  });
+                    timerId,
+                    activated: false,
+                  };
+                  setPointerActive(true);
                 }}
               >
                 {/* Hour lines */}
@@ -779,9 +844,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         (Math.min(drag.startMinutes, drag.currentMinutes) / 60) *
                         hourHeight,
                       height: Math.max(
-                        18,
+                        12,
                         (Math.max(
-                          30,
+                          15,
                           Math.abs(drag.currentMinutes - drag.startMinutes)
                         ) /
                           60) *
@@ -793,7 +858,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                       {minutesToTimeStr(Math.min(drag.startMinutes, drag.currentMinutes))} –{' '}
                       {minutesToTimeStr(
                         Math.max(
-                          Math.min(drag.startMinutes, drag.currentMinutes) + 30,
+                          Math.min(drag.startMinutes, drag.currentMinutes) + 15,
                           Math.max(drag.startMinutes, drag.currentMinutes)
                         )
                       )}
@@ -817,7 +882,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
                   const topPx = (occ.startMinutes / 60) * hourHeight;
                   const heightPx = Math.max(
-                    24,
+                    16,
                     ((effectiveEndMinutes - occ.startMinutes) / 60) * hourHeight
                   );
 

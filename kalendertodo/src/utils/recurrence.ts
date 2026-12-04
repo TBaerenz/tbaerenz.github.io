@@ -276,6 +276,12 @@ export function expandEventsForDates(
         toLocalDateStr(endAt) === displayDate ? getMinutesFromDate(endAt) : 24 * 60;
       const endMinutes = Math.max(startMinutes + 15, rawEndMinutes);
 
+      const evTodos = (todosByEvent.get(ev.id) || []).filter((t) => {
+        if (!ev.recurrence_rule) return true;
+        if (!t.due_date) return true;
+        return t.due_date === candidateDate || t.due_date === displayDate;
+      });
+
       rawOccurrences.push({
         occurrenceKey: key,
         event: ev,
@@ -291,7 +297,7 @@ export function expandEventsForDates(
         isRecurring: Boolean(ev.recurrence_rule),
         hasException: Boolean(ex),
         subEvents: subEventsByEvent.get(ev.id) || [],
-        todos: todosByEvent.get(ev.id) || [],
+        todos: evTodos,
         attachments: attachmentsByEvent.get(ev.id) || [],
         overlapIndex: 0,
         overlapCount: 1,

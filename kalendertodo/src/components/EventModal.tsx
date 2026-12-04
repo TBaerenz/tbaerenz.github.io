@@ -5,7 +5,6 @@ import {
   Palette,
   Plus,
   Repeat,
-  Settings2,
   Trash2,
   Upload,
   X,
@@ -16,11 +15,15 @@ import type {
   SaveEventPayload,
   SubEventDraft,
 } from '../hooks/usePlannerData';
-import type {Category, EventOccurrence, RecurrenceRule} from '../types/planner';
+import type {
+  AttachmentItem,
+  Category,
+  EventOccurrence,
+  RecurrenceRule,
+} from '../types/planner';
 import {computeEventTheme, sanitizeExternalUrl} from '../utils/color';
 import {
   dateAndTimeToIso,
-  MINUTES_IN_DAY,
   minutesToTimeStr,
   parseLocalDate,
 } from '../utils/date';
@@ -49,17 +52,12 @@ interface EventModalProps {
     occurrence: EventOccurrence,
     scope: 'single' | 'series'
   ) => Promise<void>;
+  onOpenAttachment?: (att: AttachmentItem) => void;
 }
 
-const TIME_OPTIONS_15MIN: string[] = Array.from(
-  {length: (24 * 60) / 15},
-  (_, i) => minutesToTimeStr(i * 15)
-);
-
-const END_TIME_OPTIONS_15MIN: string[] = [
-  ...TIME_OPTIONS_15MIN.slice(1),
-  minutesToTimeStr(MINUTES_IN_DAY),
-];
+function normalizeTimeForInput(t: string): string {
+  return t === '24:00' ? '23:59' : t;
+}
 
 export const EventModal: React.FC<EventModalProps> = ({
   isOpen,
@@ -72,11 +70,12 @@ export const EventModal: React.FC<EventModalProps> = ({
   focusRecurrenceInitially = false,
   onSave,
   onDelete,
+  onOpenAttachment,
 }) => {
   const [title, setTitle] = useState('');
   const [dateStr, setDateStr] = useState(initialDate);
-  const [startTime, setStartTime] = useState(initialStartTime);
-  const [endTime, setEndTime] = useState(initialEndTime);
+  const [startTime, setStartTime] = useState(normalizeTimeForInput(initialStartTime));
+  const [endTime, setEndTime] = useState(normalizeTimeForInput(initialEndTime));
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [customColor, setCustomColor] = useState<string | null>(null);
   const [showColorWheel, setShowColorWheel] = useState(false);
@@ -91,7 +90,7 @@ export const EventModal: React.FC<EventModalProps> = ({
 
   const [newTodoTitle, setNewTodoTitle] = useState('');
   const [newTodoSubKey, setNewTodoSubKey] = useState<string>('');
-  const [openTodoRecurrenceIdx, setOpenTodoRecurrenceIdx] = useState<number | null>(null);
+  const [newTodoSingleOnly, setNewTodoSingleOnly] = useState<boolean>(false);
 
   const [linkTitle, setLinkTitle] = useState('');
   const [linkUrl, setLinkUrl] = useState('');
@@ -106,10 +105,10 @@ export const EventModal: React.FC<EventModalProps> = ({
   const savedEventIdRef = useRef<string | undefined>(undefined);
   const lastSavedSnapshotRef = useRef<string>('');
   const hydratedRef = useRef<boolean>(false);
+  const wasOpenRef = useRef<boolean>(false);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const debounceTimerRef = useRef<number | null>(null);
 
-  // Build snapshot string to detect real edits
   const buildSnapshot = useCallback(
     (vals: {
       title: string;
@@ -142,6 +141,7 @@ export const EventModal: React.FC<EventModalProps> = ({
         todos: vals.todos.map((t) => ({
           title: t.title,
           subEventKey: t.subEventKey,
+          due_date: t.due_date ?? null,
           recurrence_rule: t.recurrence_rule,
         })),
         attachments: vals.attachments.map((a) => ({
@@ -157,8 +157,10 @@ export const EventModal: React.FC<EventModalProps> = ({
     []
   );
 
+  // Hydrate ONLY when modal transitions from closed -> open (prevents auto-save refreshes from resetting UI state!)
   useEffect(() => {
     if (!isOpen) {
+      wasOpenRef.current = false;
       hydratedRef.current = false;
       if (debounceTimerRef.current) {
         window.clearTimeout(debounceTimerRef.current);
@@ -167,11 +169,14 @@ export const EventModal: React.FC<EventModalProps> = ({
       return;
     }
 
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     setErrorMsg(null);
-    setOpenTodoRecurrenceIdx(null);
     setSaveStatus('idle');
     setNewTodoTitle('');
     setNewTodoSubKey('');
+    setNewTodoSingleOnly(false);
     setLinkTitle('');
     setLinkUrl('');
 
@@ -187,6 +192,7 @@ export const EventModal: React.FC<EventModalProps> = ({
         id: t.id,
         title: t.title,
         subEventKey: t.sub_event_id,
+        due_date: t.due_date ?? null,
         recurrence_rule: t.recurrence_rule,
       }));
       const initAtts = editingOccurrence.attachments.map((a) => ({
@@ -200,11 +206,18 @@ export const EventModal: React.FC<EventModalProps> = ({
         subEventKey: a.sub_event_id,
       }));
 
+      const normStart = normalizeTimeForInput(
+        minutesToTimeStr(editingOccurrence.startMinutes)
+      );
+      const normEnd = normalizeTimeForInput(
+        minutesToTimeStr(editingOccurrence.endMinutes)
+      );
+
       savedEventIdRef.current = editingOccurrence.event.id;
       setTitle(editingOccurrence.title);
       setDateStr(editingOccurrence.displayDate);
-      setStartTime(minutesToTimeStr(editingOccurrence.startMinutes));
-      setEndTime(minutesToTimeStr(editingOccurrence.endMinutes));
+      setStartTime(normStart);
+      setEndTime(normEnd);
       setCategoryId(editingOccurrence.event.category_id);
       setCustomColor(editingOccurrence.event.custom_color);
       setShowColorWheel(Boolean(editingOccurrence.event.custom_color));
@@ -220,8 +233,8 @@ export const EventModal: React.FC<EventModalProps> = ({
       lastSavedSnapshotRef.current = buildSnapshot({
         title: editingOccurrence.title,
         dateStr: editingOccurrence.displayDate,
-        startTime: minutesToTimeStr(editingOccurrence.startMinutes),
-        endTime: minutesToTimeStr(editingOccurrence.endMinutes),
+        startTime: normStart,
+        endTime: normEnd,
         categoryId: editingOccurrence.event.category_id,
         customColor: editingOccurrence.event.custom_color,
         recurrence: editingOccurrence.event.recurrence_rule,
@@ -232,11 +245,14 @@ export const EventModal: React.FC<EventModalProps> = ({
       });
     } else {
       const defaultCatId = categories[0]?.id ?? null;
+      const normStart = normalizeTimeForInput(initialStartTime);
+      const normEnd = normalizeTimeForInput(initialEndTime);
+
       savedEventIdRef.current = undefined;
       setTitle('');
       setDateStr(initialDate);
-      setStartTime(initialStartTime);
-      setEndTime(initialEndTime);
+      setStartTime(normStart);
+      setEndTime(normEnd);
       setCategoryId(defaultCatId);
       setCustomColor(null);
       setShowColorWheel(false);
@@ -250,8 +266,8 @@ export const EventModal: React.FC<EventModalProps> = ({
       lastSavedSnapshotRef.current = buildSnapshot({
         title: '',
         dateStr: initialDate,
-        startTime: initialStartTime,
-        endTime: initialEndTime,
+        startTime: normStart,
+        endTime: normEnd,
         categoryId: defaultCatId,
         customColor: null,
         recurrence: null,
@@ -326,15 +342,13 @@ export const EventModal: React.FC<EventModalProps> = ({
     if (!hydratedRef.current) return;
     if (!hasAnyContent) return;
     if (currentSnapshot === lastSavedSnapshotRef.current) return;
-    if (endTime <= startTime) {
+    if (!startTime || !endTime || endTime <= startTime) {
       setErrorMsg('Die Endzeit muss nach der Startzeit liegen.');
       return;
     }
 
-    // Require a non-empty title for DB constraint; if user only added sub-items, wait or fallback only if existing
-    const effectiveTitle = title.trim() || (savedEventIdRef.current ? '' : '');
+    const effectiveTitle = title.trim();
     if (!effectiveTitle) {
-      // Wait for user to provide title unless they added sub-items — don't throw error while typing
       return;
     }
 
@@ -361,7 +375,6 @@ export const EventModal: React.FC<EventModalProps> = ({
         const res = await onSave(payload);
         if (res) {
           savedEventIdRef.current = res.eventId;
-          // Sync newly generated DB IDs back into drafts without clobbering user typing
           setSubEvents((prev) =>
             prev.map((se) => {
               const assigned = res.subEventIds[se.tempKey];
@@ -437,13 +450,14 @@ export const EventModal: React.FC<EventModalProps> = ({
       window.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
-    // If user added sub-items/todos/attachments without typing a title, assign a clean default title on close so nothing is lost
     if (
       hydratedRef.current &&
       !title.trim() &&
       (subEvents.some((s) => s.title.trim()) ||
         todos.some((t) => t.title.trim()) ||
         attachments.length > 0) &&
+      startTime &&
+      endTime &&
       endTime > startTime
     ) {
       const payload: SaveEventPayload = {
@@ -463,7 +477,7 @@ export const EventModal: React.FC<EventModalProps> = ({
       try {
         await onSave(payload);
       } catch {
-        // Ignore on close if failed
+        // Ignore on close
       }
     } else {
       await persistNow();
@@ -529,6 +543,7 @@ export const EventModal: React.FC<EventModalProps> = ({
       {
         title: newTodoTitle.trim(),
         subEventKey: newTodoSubKey || null,
+        due_date: recurrence && newTodoSingleOnly ? dateStr : null,
         recurrence_rule: null,
       },
     ]);
@@ -587,7 +602,9 @@ export const EventModal: React.FC<EventModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-xs sm:p-6"
-      onClick={() => void handleClose()}
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) void handleClose();
+      }}
     >
       <div
         className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
@@ -666,7 +683,7 @@ export const EventModal: React.FC<EventModalProps> = ({
             </div>
           )}
 
-          {/* Title + Date & Time */}
+          {/* Title + Date & Minute-Precise Time */}
           <div className="space-y-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700">Titel</label>
@@ -692,31 +709,23 @@ export const EventModal: React.FC<EventModalProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700">Start</label>
-                <select
+                <input
+                  type="time"
+                  step={60}
                   value={startTime}
                   onChange={(e) => setStartTime(e.target.value)}
                   className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500"
-                >
-                  {TIME_OPTIONS_15MIN.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700">Ende</label>
-                <select
+                <input
+                  type="time"
+                  step={60}
                   value={endTime}
                   onChange={(e) => setEndTime(e.target.value)}
                   className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500"
-                >
-                  {END_TIME_OPTIONS_15MIN.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             </div>
           </div>
@@ -827,7 +836,7 @@ export const EventModal: React.FC<EventModalProps> = ({
             </div>
           )}
 
-          {/* Recurrence (Zahnrad) */}
+          {/* Recurrence */}
           {(!editingOccurrence?.isRecurring || scope === 'series') && (
             <div ref={recurrenceSectionRef} className="space-y-2 border-t border-slate-100 pt-4">
               <div className="flex items-center justify-between">
@@ -944,7 +953,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                 ))}
               </div>
 
-              {/* Event & Sub-Event Todos */}
+              {/* Event & Sub-Event Todos (Wiederholend vs Einmalig only when event repeats) */}
               <div className="space-y-2.5 border-t border-slate-100 pt-4">
                 <span className="block text-xs font-semibold text-slate-700">
                   To-Dos für diesen Termin / Untertermine ({todos.length})
@@ -978,6 +987,21 @@ export const EventModal: React.FC<EventModalProps> = ({
                       ))}
                     </select>
                   )}
+                  {recurrence && (
+                    <button
+                      type="button"
+                      onClick={() => setNewTodoSingleOnly((v) => !v)}
+                      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors ${
+                        !newTodoSingleOnly
+                          ? 'border-blue-200 bg-blue-50 text-blue-700'
+                          : 'border-slate-200 bg-white text-slate-700'
+                      }`}
+                      title="Wiederholend (bei jedem Termin der Serie) oder Einmalig (nur an diesem Datum)"
+                    >
+                      <Repeat className="h-3.5 w-3.5" />
+                      <span>{newTodoSingleOnly ? 'Einmalig' : 'Wiederholend'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleAddTodo}
@@ -990,88 +1014,92 @@ export const EventModal: React.FC<EventModalProps> = ({
 
                 {todos.length > 0 && (
                   <div className="space-y-2">
-                    {todos.map((td, idx) => (
-                      <div
-                        key={td.id || `td-${idx}`}
-                        className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5"
-                      >
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            value={td.title}
-                            onChange={(e) => {
-                              const v = e.target.value;
-                              setTodos((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? {...item, title: v} : item
-                                )
-                              );
-                            }}
-                            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none"
-                          />
-                          {subEvents.length > 0 && (
-                            <select
-                              value={td.subEventKey || ''}
+                    {todos.map((td, idx) => {
+                      const isSingleOnly = Boolean(recurrence && td.due_date);
+                      return (
+                        <div
+                          key={td.id || `td-${idx}`}
+                          className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5"
+                        >
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={td.title}
                               onChange={(e) => {
-                                const v = e.target.value || null;
+                                const v = e.target.value;
                                 setTodos((prev) =>
                                   prev.map((item, i) =>
-                                    i === idx ? {...item, subEventKey: v} : item
+                                    i === idx ? {...item, title: v} : item
                                   )
                                 );
                               }}
-                              className="max-w-[150px] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs outline-none"
-                            >
-                              <option value="">Haupttermin</option>
-                              {subEvents.map((se) => (
-                                <option key={se.tempKey} value={se.tempKey}>
-                                  {se.title || 'Unterbereich'}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenTodoRecurrenceIdx(
-                                openTodoRecurrenceIdx === idx ? null : idx
-                              )
-                            }
-                            className={`rounded-lg p-1.5 hover:bg-slate-200 ${
-                              td.recurrence_rule ? 'text-blue-600' : 'text-slate-400'
-                            }`}
-                            title="To-Do Wiederholung"
-                          >
-                            <Settings2 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setTodos((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-
-                        {openTodoRecurrenceIdx === idx && (
-                          <div className="mt-2">
-                            <RecurrenceEditor
-                              value={td.recurrence_rule}
-                              onChange={(rule) =>
-                                setTodos((prev) =>
-                                  prev.map((item, i) =>
-                                    i === idx ? {...item, recurrence_rule: rule} : item
-                                  )
-                                )
-                              }
-                              defaultWeekday={defaultWeekday}
+                              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none"
                             />
+                            {subEvents.length > 0 && (
+                              <select
+                                value={td.subEventKey || ''}
+                                onChange={(e) => {
+                                  const v = e.target.value || null;
+                                  setTodos((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx ? {...item, subEventKey: v} : item
+                                    )
+                                  );
+                                }}
+                                className="max-w-[150px] rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs outline-none"
+                              >
+                                <option value="">Haupttermin</option>
+                                {subEvents.map((se) => (
+                                  <option key={se.tempKey} value={se.tempKey}>
+                                    {se.title || 'Unterbereich'}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            {recurrence && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTodos((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            due_date: item.due_date ? null : dateStr,
+                                            recurrence_rule: null,
+                                          }
+                                        : item
+                                    )
+                                  )
+                                }
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                                  !isSingleOnly
+                                    ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                                }`}
+                                title={
+                                  !isSingleOnly
+                                    ? 'Erscheint bei jeder Wiederholung dieses Termins'
+                                    : `Erscheint einmalig nur am ${dateStr}`
+                                }
+                              >
+                                <Repeat className="h-3 w-3" />
+                                <span>{isSingleOnly ? 'Einmalig' : 'Wiederholend'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTodos((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           </div>
-                        )}
-                      </div>
-                    ))}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1127,7 +1155,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                   )}
                   <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100">
                     <Upload className="h-3.5 w-3.5" />
-                    <span>Dokument hochladen (max. 25 MB)</span>
+                    <span>Dokument / Bild hochladen (max. 25 MB)</span>
                     <input
                       type="file"
                       multiple
@@ -1143,6 +1171,12 @@ export const EventModal: React.FC<EventModalProps> = ({
                       const sub = att.subEventKey
                         ? subEvents.find((s) => s.tempKey === att.subEventKey)
                         : null;
+                      const canOpenSaved = Boolean(
+                        onOpenAttachment &&
+                          att.id &&
+                          savedEventIdRef.current &&
+                          (att.url || att.storage_path)
+                      );
                       return (
                         <li
                           key={att.id || `att-${idx}`}
@@ -1154,9 +1188,34 @@ export const EventModal: React.FC<EventModalProps> = ({
                             ) : (
                               <FileText className="h-3.5 w-3.5 shrink-0 text-slate-600" />
                             )}
-                            <span className="truncate font-medium text-slate-800">
-                              {att.title}
-                            </span>
+                            {canOpenSaved ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenAttachment?.({
+                                    id: att.id!,
+                                    user_id: '',
+                                    event_id: savedEventIdRef.current!,
+                                    sub_event_id: null,
+                                    type: att.type,
+                                    title: att.title,
+                                    url: att.url,
+                                    storage_path: att.storage_path,
+                                    mime_type: att.mime_type,
+                                    file_size: att.file_size,
+                                    sort_order: idx,
+                                    created_at: '',
+                                  })
+                                }
+                                className="truncate font-medium text-slate-800 underline-offset-2 hover:underline"
+                              >
+                                {att.title}
+                              </button>
+                            ) : (
+                              <span className="truncate font-medium text-slate-800">
+                                {att.title}
+                              </span>
+                            )}
                             {sub && (
                               <span className="truncate text-[11px] text-slate-400">
                                 · {sub.title}

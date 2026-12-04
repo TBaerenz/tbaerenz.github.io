@@ -8,6 +8,10 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import {
+  AttachmentPreviewModal,
+  isImageAttachment,
+} from './components/AttachmentPreviewModal';
 import {AuthGate} from './components/AuthGate';
 import {DayView} from './components/DayView';
 import {EventModal} from './components/EventModal';
@@ -20,6 +24,7 @@ import {WeekView} from './components/WeekView';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import {usePlannerData} from './hooks/usePlannerData';
 import type {
+  AttachmentItem,
   CalendarEvent,
   EventOccurrence,
   RecurrenceRule,
@@ -60,6 +65,19 @@ export default function App() {
   // Loose Todo Recurrence Modal state
   const [editingLooseTodo, setEditingLooseTodo] = useState<TodoItem | null>(null);
   const [looseTodoRule, setLooseTodoRule] = useState<RecurrenceRule | null>(null);
+
+  // Image Attachment Preview Modal state
+  const [previewAttachment, setPreviewAttachment] = useState<AttachmentItem | null>(
+    null
+  );
+
+  const handleOpenAttachment = (att: AttachmentItem) => {
+    if (isImageAttachment(att)) {
+      setPreviewAttachment(att);
+    } else {
+      void planner.openAttachment(att);
+    }
+  };
 
   // Keep selected date synced if modal opens via "+ Termin"
   useEffect(() => {
@@ -239,7 +257,7 @@ export default function App() {
                 onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
                 onCreateEventTodo={planner.createEventTodo}
                 onReassignTodo={planner.reassignTodo}
-                onOpenAttachment={planner.openAttachment}
+                onOpenAttachment={handleOpenAttachment}
               />
             )}
 
@@ -263,7 +281,7 @@ export default function App() {
                   setEditingLooseTodo(todo);
                   setLooseTodoRule(todo.recurrence_rule);
                 }}
-                onOpenAttachment={planner.openAttachment}
+                onOpenAttachment={handleOpenAttachment}
               />
             )}
 
@@ -349,6 +367,15 @@ export default function App() {
         onDelete={async (occ, scope) => {
           await planner.deleteEvent(occ.event, occ.originalDate, scope);
         }}
+        onOpenAttachment={handleOpenAttachment}
+      />
+
+      {/* Image Attachment Preview Modal */}
+      <AttachmentPreviewModal
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachment(null)}
+        getSignedUrl={planner.getAttachmentSignedUrl}
+        onDownload={planner.downloadAttachment}
       />
 
       {/* Recurring Move/Resize Confirmation Modal */}
@@ -373,7 +400,9 @@ export default function App() {
       {editingLooseTodo && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
-          onClick={() => setEditingLooseTodo(null)}
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) setEditingLooseTodo(null);
+          }}
         >
           <div
             className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"

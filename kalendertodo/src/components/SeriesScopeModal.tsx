@@ -28,7 +28,9 @@ export const SeriesScopeModal: React.FC<SeriesScopeModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
-      onClick={onCancel}
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
     >
       <div
         className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"

@@ -13,6 +13,7 @@ import type {
   TodoItem,
 } from '../types/planner';
 import {sanitizeExternalUrl} from '../utils/color';
+import {toLocalDateStr} from '../utils/date';
 
 const EMPTY_DATA: PlannerDataState = {
   categories: [],
@@ -36,6 +37,7 @@ export interface EventTodoDraft {
   id?: string;
   title: string;
   subEventKey: string | null; // matches SubEventDraft.tempKey or sub_event id
+  due_date?: string | null;
   recurrence_rule: RecurrenceRule | null;
 }
 
@@ -387,9 +389,16 @@ export function usePlannerData() {
       }
     }
 
-    // Sync event todos
+    // Sync event todos (preserve single-date To-Dos belonging to other occurrence dates)
+    const startLocalDate = toLocalDateStr(new Date(payload.start_at));
     const existingTodoIds = data.todos
-      .filter((t) => t.event_id === eventId)
+      .filter((t) => {
+        if (t.event_id !== eventId) return false;
+        if (!payload.recurrence_rule || !t.due_date) return true;
+        return (
+          t.due_date === payload.occurrenceDate || t.due_date === startLocalDate
+        );
+      })
       .map((t) => t.id);
     const keptTodoIds = new Set(payload.todos.map((t) => t.id).filter(Boolean) as string[]);
     const todoIdsToDelete = existingTodoIds.filter((id) => !keptTodoIds.has(id));
@@ -405,12 +414,14 @@ export function usePlannerData() {
         continue;
       }
       const resolvedSubId = td.subEventKey ? tempKeyToSubId.get(td.subEventKey) || null : null;
+      const resolvedDueDate = payload.recurrence_rule ? (td.due_date ?? null) : null;
       if (td.id) {
         const {error} = await supabase
           .from('todos')
           .update({
             title: td.title.trim(),
             sub_event_id: resolvedSubId,
+            due_date: resolvedDueDate,
             sort_order: i,
             recurrence_rule: td.recurrence_rule,
           })
@@ -425,7 +436,7 @@ export function usePlannerData() {
             user_id: user.id,
             event_id: eventId,
             sub_event_id: resolvedSubId,
-            due_date: null,
+            due_date: resolvedDueDate,
             title: td.title.trim(),
             sort_order: i,
             recurrence_rule: td.recurrence_rule,
@@ -765,6 +776,37 @@ export function usePlannerData() {
     await refreshAll();
   };
 
+  const getAttachmentSignedUrl = async (attachment: AttachmentItem): Promise<string | null> => {
+    if (attachment.type === 'file' && attachment.storage_path && supabase) {
+      const {data: signed, error} = await supabase.storage
+        .from('attachments')
+        .createSignedUrl(attachment.storage_path, 3600);
+      if (error || !signed?.signedUrl) {
+        throw error || new Error('Datei-Link konnte nicht erstellt werden.');
+      }
+      return signed.signedUrl;
+    }
+    return null;
+  };
+
+  const downloadAttachment = async (attachment: AttachmentItem) => {
+    if (attachment.type !== 'file' || !attachment.storage_path || !supabase) return;
+    const {data: blob, error} = await supabase.storage
+      .from('attachments')
+      .download(attachment.storage_path);
+    if (error || !blob) {
+      throw error || new Error('Datei konnte nicht heruntergeladen werden.');
+    }
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = attachment.title || 'anhang';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+  };
+
   const openAttachment = async (attachment: AttachmentItem) => {
     if (attachment.type === 'link' && attachment.url) {
       const safe = sanitizeExternalUrl(attachment.url);
@@ -778,15 +820,10 @@ export function usePlannerData() {
       return;
     }
 
-    if (attachment.type === 'file' && attachment.storage_path && supabase) {
-      const {data: signed, error} = await supabase.storage
-        .from('attachments')
-        .createSignedUrl(attachment.storage_path, 3600);
-      if (error || !signed?.signedUrl) {
-        throw error || new Error('Datei-Link konnte nicht erstellt werden.');
-      }
+    const signedUrl = await getAttachmentSignedUrl(attachment);
+    if (signedUrl) {
       const a = document.createElement('a');
-      a.href = signed.signedUrl;
+      a.href = signedUrl;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       a.click();
@@ -816,6 +853,8 @@ export function usePlannerData() {
     reassignTodo,
     updateTodoRecurrence,
     deleteTodo,
+    getAttachmentSignedUrl,
+    downloadAttachment,
     openAttachment,
   };
 }
