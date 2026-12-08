@@ -264,7 +264,7 @@ export function expandEventsForDates(
     todosByEvent.set(td.event_id, arr);
   }
   for (const [, arr] of todosByEvent) {
-    arr.sort((a, b) => (b.priority || 0) - (a.priority || 0) || a.sort_order - b.sort_order);
+    arr.sort(compareTodosByPriority);
   }
 
   const attachmentsByEvent = new Map<string, AttachmentItem[]>();
@@ -393,7 +393,7 @@ export function getLooseTodosForDate(todos: TodoItem[], dateStr: string): TodoIt
       if (!t.due_date) return false;
       return matchesRecurrence(t.due_date, dateStr, t.recurrence_rule);
     })
-    .sort((a, b) => (b.priority || 0) - (a.priority || 0) || a.sort_order - b.sort_order);
+    .sort(compareTodosByPriority);
 }
 
 export function isTodoCompletedOnDate(
@@ -415,12 +415,33 @@ export function isSubtaskCompletedOnDate(
   return Boolean(subtask.completed || subtask.completed_dates?.includes(dateStr));
 }
 
+export function normalizeTodoPriority(priority: TodoPriority | number | undefined): TodoPriority {
+  if (priority === 3) return 3;
+  if (priority === 2) return 2;
+  return 1;
+}
+
+export function nextTodoPriority(priority: TodoPriority | number | undefined): TodoPriority {
+  const cur = normalizeTodoPriority(priority);
+  if (cur === 1) return 2;
+  if (cur === 2) return 3;
+  return 1;
+}
+
+export function compareTodosByPriority(a: TodoItem, b: TodoItem): number {
+  const pDiff = normalizeTodoPriority(b.priority) - normalizeTodoPriority(a.priority);
+  if (pDiff !== 0) return pDiff;
+  const starDiff = Number(Boolean(b.is_starred)) - Number(Boolean(a.is_starred));
+  if (starDiff !== 0) return starDiff;
+  return (a.sort_order ?? 0) - (b.sort_order ?? 0);
+}
+
 export function getPriorityMeta(priority: TodoPriority | number | undefined): {
   label: string;
   shortLabel: string;
   className: string;
 } {
-  switch (priority) {
+  switch (normalizeTodoPriority(priority)) {
     case 3:
       return {
         label: 'Hoch',
@@ -433,17 +454,11 @@ export function getPriorityMeta(priority: TodoPriority | number | undefined): {
         shortLabel: 'Mittel',
         className: 'text-amber-700 bg-amber-50 border-amber-200',
       };
-    case 1:
+    default:
       return {
         label: 'Niedrig',
         shortLabel: 'Niedrig',
         className: 'text-sky-700 bg-sky-50 border-sky-200',
-      };
-    default:
-      return {
-        label: 'Normal',
-        shortLabel: '',
-        className: 'text-slate-500 bg-slate-50 border-slate-200',
       };
   }
 }

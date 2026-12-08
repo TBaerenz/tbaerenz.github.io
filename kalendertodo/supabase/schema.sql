@@ -154,7 +154,8 @@ create table if not exists public.todos (
   due_date date,
   title text not null check (char_length(trim(title)) > 0),
   sort_order int not null default 0,
-  priority int not null default 0,
+  priority int not null default 1,
+  is_starred boolean not null default false,
   subtasks jsonb not null default '[]'::jsonb,
   recurrence_rule jsonb,
   created_at timestamptz not null default now(),
@@ -166,7 +167,9 @@ create table if not exists public.todos (
   )
 );
 
-alter table public.todos add column if not exists priority int not null default 0;
+alter table public.todos add column if not exists priority int not null default 1;
+alter table public.todos alter column priority set default 1;
+alter table public.todos add column if not exists is_starred boolean not null default false;
 alter table public.todos add column if not exists subtasks jsonb not null default '[]'::jsonb;
 
 create index if not exists idx_todos_user_event on public.todos(user_id, event_id, sort_order);
@@ -292,11 +295,13 @@ create table if not exists public.custom_list_items (
   list_id uuid not null references public.custom_lists(id) on delete cascade,
   title text not null check (char_length(trim(title)) > 0),
   is_done boolean not null default false,
-  priority int not null default 0,
+  priority int not null default 1,
   subtasks jsonb not null default '[]'::jsonb,
   sort_order int not null default 0,
   created_at timestamptz not null default now()
 );
+
+alter table public.custom_list_items alter column priority set default 1;
 
 create index if not exists idx_custom_list_items_list on public.custom_list_items(list_id, sort_order);
 
@@ -325,3 +330,38 @@ grant select, insert, update, delete on
   public.custom_list_items
 to authenticated;
 grant execute on function public.is_allowed_user() to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- 12. Keepalive-Dummy-Tabelle (verhindert 7-Tage-Inaktivitätspause bei Supabase Free)
+-- -----------------------------------------------------------------------------
+create table if not exists public.keepalive_pings (
+  id int primary key default 1 check (id = 1),
+  pinged_at timestamptz not null default now(),
+  note text not null default 'initial'
+);
+
+insert into public.keepalive_pings (id, pinged_at, note)
+values (1, now(), 'initial')
+on conflict (id) do nothing;
+
+alter table public.keepalive_pings enable row level security;
+
+create or replace function public.touch_keepalive_ping(ping_note text default 'keepalive')
+returns timestamptz
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  ts timestamptz := now();
+begin
+  insert into public.keepalive_pings (id, pinged_at, note)
+  values (1, ts, coalesce(nullif(trim(ping_note), ''), 'keepalive'))
+  on conflict (id) do update
+    set pinged_at = excluded.pinged_at,
+        note = excluded.note;
+  return ts;
+end;
+$$;
+
+grant execute on function public.touch_keepalive_ping(text) to anon, authenticated;

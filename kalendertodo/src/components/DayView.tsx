@@ -18,6 +18,7 @@ import {
   Plus,
   Repeat,
   Settings2,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -43,10 +44,12 @@ import {
   toLocalDateStr,
 } from '../utils/date';
 import {
+  compareTodosByPriority,
   getLooseTodosForDate,
   getPriorityMeta,
   isSubtaskCompletedOnDate,
   isTodoCompletedOnDate,
+  nextTodoPriority,
 } from '../utils/recurrence';
 
 interface DayViewProps {
@@ -89,7 +92,12 @@ interface DayViewProps {
   onReorderEventTodos: (orderedTodoIds: string[]) => Promise<void>;
   onUpdateTodoFields: (
     todoId: string,
-    patch: {title?: string; priority?: TodoPriority; subtasks?: TodoSubtask[]}
+    patch: {
+      title?: string;
+      priority?: TodoPriority;
+      subtasks?: TodoSubtask[];
+      is_starred?: boolean;
+    }
   ) => Promise<void>;
   onToggleTodoSubtask: (
     todoId: string,
@@ -244,6 +252,9 @@ export const DayView: React.FC<DayViewProps> = ({
     timerId: number;
     activated: boolean;
   } | null>(null);
+  const createActiveRef = useRef(false);
+  const createDragRef = useRef<{startMinutes: number; currentMinutes: number} | null>(null);
+  createDragRef.current = createDrag;
 
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const timelineLeftRef = useRef<HTMLDivElement | null>(null);
@@ -265,14 +276,29 @@ export const DayView: React.FC<DayViewProps> = ({
   }, []);
 
   const initialScrollDayRef = useRef<string | null>(null);
+  const lastFocusedScrollKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (initialScrollDayRef.current === selectedDate) return;
     const el = timelineScrollRef.current;
-    if (el) {
+    if (!el) return;
+
+    if (focusedOccurrenceKey) {
+      const focusToken = `${selectedDate}::${focusedOccurrenceKey}`;
+      const focusedOcc = dayOccurrences.find((o) => o.occurrenceKey === focusedOccurrenceKey);
+      if (focusedOcc && lastFocusedScrollKeyRef.current !== focusToken) {
+        el.scrollTop = Math.max(0, (focusedOcc.startMinutes / 60) * hourHeight - 56);
+        lastFocusedScrollKeyRef.current = focusToken;
+        initialScrollDayRef.current = selectedDate;
+        return;
+      }
+    } else {
+      lastFocusedScrollKeyRef.current = null;
+    }
+
+    if (initialScrollDayRef.current !== selectedDate) {
       el.scrollTop = 7 * hourHeight - 16;
       initialScrollDayRef.current = selectedDate;
     }
-  }, [selectedDate, hourHeight]);
+  }, [selectedDate, hourHeight, focusedOccurrenceKey, dayOccurrences]);
 
   // Close all popovers & mobile overlay on click-outside / Escape
   useEffect(() => {
@@ -334,12 +360,12 @@ export const DayView: React.FC<DayViewProps> = ({
         const done = isTodoCompletedOnDate(completions, t.id, selectedDate);
         return !done || showDoneForOcc;
       });
-      const openTodos = visibleTodos.filter(
-        (t) => !isTodoCompletedOnDate(completions, t.id, selectedDate)
-      );
-      const doneTodos = visibleTodos.filter((t) =>
-        isTodoCompletedOnDate(completions, t.id, selectedDate)
-      );
+      const openTodos = visibleTodos
+        .filter((t) => !isTodoCompletedOnDate(completions, t.id, selectedDate))
+        .sort(compareTodosByPriority);
+      const doneTodos = visibleTodos
+        .filter((t) => isTodoCompletedOnDate(completions, t.id, selectedDate))
+        .sort(compareTodosByPriority);
 
       for (const todo of [...openTodos, ...doneTodos]) {
         const sub = todo.sub_event_id ? subMap.get(todo.sub_event_id) : undefined;
@@ -431,24 +457,62 @@ export const DayView: React.FC<DayViewProps> = ({
     setLines(nextLines);
   }, [isSplitLayout, rightCards, focusedOccurrenceKey]);
 
+  const syncRafRef = useRef<number | null>(null);
+  const syncUntilRef = useRef<number>(0);
+
+  const scheduleLinesSync = useCallback(
+    (durationMs = 520) => {
+      syncUntilRef.current = Math.max(syncUntilRef.current, performance.now() + durationMs);
+      if (syncRafRef.current !== null) return;
+      const step = () => {
+        recomputeLines();
+        if (performance.now() < syncUntilRef.current) {
+          syncRafRef.current = requestAnimationFrame(step);
+        } else {
+          syncRafRef.current = null;
+        }
+      };
+      syncRafRef.current = requestAnimationFrame(step);
+    },
+    [recomputeLines]
+  );
+
   useLayoutEffect(() => {
-    const frame = requestAnimationFrame(recomputeLines);
-    return () => cancelAnimationFrame(frame);
-  }, [recomputeLines, hourHeight, expandedTodoIds, expandedDoneEventKeys]);
+    scheduleLinesSync(520);
+  }, [scheduleLinesSync, hourHeight, expandedTodoIds, expandedDoneEventKeys, allTodos, completions]);
 
   useEffect(() => {
-    const onResize = () => requestAnimationFrame(recomputeLines);
+    return () => {
+      if (syncRafRef.current !== null) {
+        cancelAnimationFrame(syncRafRef.current);
+        syncRafRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => recomputeLines();
     window.addEventListener('resize', onResize);
     const scroller = timelineScrollRef.current;
     const rightCol = rightColumnRef.current;
+    const canvasEl = splitCanvasRef.current;
     scroller?.addEventListener('scroll', onResize, {passive: true});
     rightCol?.addEventListener('scroll', onResize, {passive: true});
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => scheduleLinesSync(250));
+      if (rightCol) ro.observe(rightCol);
+      if (canvasEl) ro.observe(canvasEl);
+    }
+
     return () => {
       window.removeEventListener('resize', onResize);
       scroller?.removeEventListener('scroll', onResize);
       rightCol?.removeEventListener('scroll', onResize);
+      ro?.disconnect();
     };
-  }, [recomputeLines]);
+  }, [recomputeLines, scheduleLinesSync]);
 
   const yToMinutes = useCallback(
     (clientY: number): number => {
@@ -462,6 +526,20 @@ export const DayView: React.FC<DayViewProps> = ({
   );
 
   useEffect(() => {
+    const finishCreateDrag = (draft: {startMinutes: number; currentMinutes: number}) => {
+      const s = Math.min(draft.startMinutes, draft.currentMinutes);
+      const rawE = Math.max(draft.startMinutes, draft.currentMinutes);
+      const e = Math.max(s + 15, rawE === s ? s + 15 : rawE);
+      createActiveRef.current = false;
+      createDragRef.current = null;
+      setCreateDrag(null);
+      onCreateEventAt(
+        selectedDate,
+        minutesToTimeStr(s),
+        minutesToTimeStr(clampMinutes(e, 15, MINUTES_IN_DAY))
+      );
+    };
+
     const onMove = (e: PointerEvent) => {
       if (rulerZoom) {
         const dy = e.clientY - rulerZoom.startClientY;
@@ -486,23 +564,31 @@ export const DayView: React.FC<DayViewProps> = ({
         if (dx > 8 || dy > 8) {
           window.clearTimeout(pendingCreateRef.current.timerId);
           if (pendingCreateRef.current.pointerType === 'touch') {
-            // Touch movement means scroll — never create!
+            // Touch movement BEFORE hold threshold means scrolling — never create!
             pendingCreateRef.current = null;
+            createActiveRef.current = false;
             return;
           }
           pendingCreateRef.current.activated = true;
-          setCreateDrag({
+          createActiveRef.current = true;
+          const nextDraft = {
             startMinutes: pendingCreateRef.current.startMinutes,
             currentMinutes: yToMinutes(e.clientY),
-          });
+          };
+          createDragRef.current = nextDraft;
+          setCreateDrag(nextDraft);
         }
         return;
       }
 
-      if (createDrag) {
-        setCreateDrag((prev) =>
-          prev ? {...prev, currentMinutes: yToMinutes(e.clientY)} : null
-        );
+      if (createActiveRef.current || createDrag) {
+        const nextMins = yToMinutes(e.clientY);
+        setCreateDrag((prev) => {
+          if (!prev) return null;
+          const next = {...prev, currentMinutes: nextMins};
+          createDragRef.current = next;
+          return next;
+        });
       } else if (resizeDrag) {
         const nextEnd = clampMinutes(
           Math.max(resizeDrag.occ.startMinutes + 15, yToMinutes(e.clientY)),
@@ -513,11 +599,42 @@ export const DayView: React.FC<DayViewProps> = ({
       }
     };
 
-    const onCancel = () => {
+    const onTouchMove = (e: TouchEvent) => {
+      const touch = e.touches[0];
+      if (!touch) return;
+      if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
+        const dx = Math.abs(touch.clientX - pendingCreateRef.current.startClientX);
+        const dy = Math.abs(touch.clientY - pendingCreateRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          window.clearTimeout(pendingCreateRef.current.timerId);
+          pendingCreateRef.current = null;
+          createActiveRef.current = false;
+        }
+        return;
+      }
+      if (createActiveRef.current || createDragRef.current) {
+        if (e.cancelable) e.preventDefault();
+        const nextMins = yToMinutes(touch.clientY);
+        setCreateDrag((prev) => {
+          if (!prev) return null;
+          const next = {...prev, currentMinutes: nextMins};
+          createDragRef.current = next;
+          return next;
+        });
+      }
+    };
+
+    const onCancel = (e?: Event) => {
+      // Once mobile hold-to-create is active, ignore synthetic pointercancel from touch scroll latch
+      if (e?.type === 'pointercancel' && createActiveRef.current) {
+        return;
+      }
       if (pendingCreateRef.current) {
         window.clearTimeout(pendingCreateRef.current.timerId);
         pendingCreateRef.current = null;
       }
+      createActiveRef.current = false;
+      createDragRef.current = null;
       setCreateDrag(null);
       setResizeDrag(null);
       setRulerZoom(null);
@@ -534,21 +651,15 @@ export const DayView: React.FC<DayViewProps> = ({
         window.clearTimeout(pendingCreateRef.current.timerId);
         pendingCreateRef.current = null;
         if (!wasActivated) {
+          createActiveRef.current = false;
           onFocusOccurrence(null);
           return;
         }
       }
 
-      if (createDrag) {
-        const s = Math.min(createDrag.startMinutes, createDrag.currentMinutes);
-        const rawE = Math.max(createDrag.startMinutes, createDrag.currentMinutes);
-        const e = Math.max(s + 15, rawE === s ? s + 15 : rawE);
-        onCreateEventAt(
-          selectedDate,
-          minutesToTimeStr(s),
-          minutesToTimeStr(clampMinutes(e, 15, MINUTES_IN_DAY))
-        );
-        setCreateDrag(null);
+      const activeDraft = createDragRef.current || createDrag;
+      if (activeDraft) {
+        finishCreateDrag(activeDraft);
       } else if (resizeDrag) {
         if (resizeDrag.endMinutes !== resizeDrag.occ.endMinutes) {
           onMoveOrResize(
@@ -568,13 +679,30 @@ export const DayView: React.FC<DayViewProps> = ({
       }
     };
 
+    const onTouchEnd = () => {
+      if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
+        window.clearTimeout(pendingCreateRef.current.timerId);
+        pendingCreateRef.current = null;
+        return;
+      }
+      if (createActiveRef.current && createDragRef.current) {
+        finishCreateDrag(createDragRef.current);
+      }
+    };
+
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('touchmove', onTouchMove, {passive: false});
+    window.addEventListener('touchend', onTouchEnd);
+    window.addEventListener('touchcancel', onCancel);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onCancel);
     };
   }, [
     rulerZoom,
@@ -630,7 +758,7 @@ export const DayView: React.FC<DayViewProps> = ({
   };
 
   const cycleTodoPriority = async (todo: TodoItem) => {
-    const nextPriority = (((todo.priority ?? 0) + 1) % 4) as TodoPriority;
+    const nextPriority = nextTodoPriority(todo.priority);
     await onUpdateTodoFields(todo.id, {priority: nextPriority});
   };
 
@@ -961,11 +1089,9 @@ export const DayView: React.FC<DayViewProps> = ({
                         <span className={done ? 'text-slate-400 line-through' : 'text-slate-800'}>
                           {todo.title}
                         </span>
-                        {prio.shortLabel && (
-                          <span className={`rounded border px-1 py-0.5 text-[10px] font-medium ${prio.className}`}>
-                            {prio.shortLabel}
-                          </span>
-                        )}
+                        <span className={`rounded border px-1 py-0.5 text-[10px] font-medium ${prio.className}`}>
+                          {prio.shortLabel}
+                        </span>
                         {subtasks.length > 0 && (
                           <span className="font-mono-tabular text-[10px] text-slate-500">
                             · {doneSub} von {subtasks.length} abgeschlossen
@@ -973,6 +1099,32 @@ export const DayView: React.FC<DayViewProps> = ({
                         )}
                       </button>
 
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateTodoFields(todo.id, {is_starred: !todo.is_starred})
+                        }
+                        className={`rounded p-0.5 ${
+                          todo.is_starred
+                            ? 'text-amber-500 hover:bg-amber-50'
+                            : 'text-slate-300 hover:bg-slate-100 hover:text-amber-500'
+                        }`}
+                        title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                        aria-label="Stern umschalten"
+                      >
+                        <Star
+                          className="h-3 w-3"
+                          fill={todo.is_starred ? 'currentColor' : 'none'}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void cycleTodoPriority(todo)}
+                        className="rounded px-1 py-0.5 text-[10px] font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                        title="Priorität wechseln (Niedrig → Mittel → Hoch)"
+                      >
+                        {prio.shortLabel}
+                      </button>
                       <button
                         type="button"
                         data-day-popover-trigger="true"
@@ -1041,17 +1193,22 @@ export const DayView: React.FC<DayViewProps> = ({
           </svg>
         )}
 
-        {/* Left Column: Scrollable 24h Day Timeline (touch-pan-y safe scrolling) */}
+        {/* Left Column: Scrollable 24h Day Timeline (touch-pan-y until long-press activates create) */}
         <div
           ref={timelineScrollRef}
-          className={`overflow-y-auto bg-transparent touch-pan-y ${
-            isSplitLayout ? 'w-[54%] border-r border-slate-200 lg:w-[56%]' : 'w-full'
-          }`}
+          className={`overflow-y-auto bg-transparent ${
+            createDrag ? 'touch-none' : 'touch-pan-y'
+          } ${isSplitLayout ? 'w-[54%] border-r border-slate-200 lg:w-[56%]' : 'w-full'}`}
         >
           <div
             ref={timelineLeftRef}
-            className="relative grid grid-cols-[54px_minmax(0,1fr)]"
+            className="relative grid select-none grid-cols-[54px_minmax(0,1fr)]"
             style={{height: 24 * hourHeight}}
+            onContextMenu={(e) => {
+              if (createActiveRef.current || pendingCreateRef.current) {
+                e.preventDefault();
+              }
+            }}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
               if ((e.target as HTMLElement).closest('[data-day-event="true"]')) return;
@@ -1067,15 +1224,23 @@ export const DayView: React.FC<DayViewProps> = ({
 
               const startMinutes = yToMinutes(e.clientY);
               const pointerType = e.pointerType || 'mouse';
-              const holdMs = pointerType === 'touch' ? 500 : 350;
+              const holdMs = pointerType === 'touch' ? 480 : 350;
 
               const timerId = window.setTimeout(() => {
                 if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
                   pendingCreateRef.current.activated = true;
-                  setCreateDrag({
+                  createActiveRef.current = true;
+                  try {
+                    navigator.vibrate?.(15);
+                  } catch {
+                    // ignore
+                  }
+                  const nextDraft = {
                     startMinutes,
                     currentMinutes: startMinutes,
-                  });
+                  };
+                  createDragRef.current = nextDraft;
+                  setCreateDrag(nextDraft);
                 }
               }, holdMs);
 
@@ -1876,12 +2041,12 @@ export const DayView: React.FC<DayViewProps> = ({
                   const uncollapsedTodos = occ.todos.filter(
                     (t) => !collapsedItemIds.has(t.id)
                   );
-                  const openTodos = uncollapsedTodos.filter(
-                    (t) => !isTodoCompletedOnDate(completions, t.id, selectedDate)
-                  );
-                  const doneTodos = uncollapsedTodos.filter((t) =>
-                    isTodoCompletedOnDate(completions, t.id, selectedDate)
-                  );
+                  const openTodos = uncollapsedTodos
+                    .filter((t) => !isTodoCompletedOnDate(completions, t.id, selectedDate))
+                    .sort(compareTodosByPriority);
+                  const doneTodos = uncollapsedTodos
+                    .filter((t) => isTodoCompletedOnDate(completions, t.id, selectedDate))
+                    .sort(compareTodosByPriority);
                   const visibleAttachments = occ.attachments.filter(
                     (a) => !collapsedItemIds.has(a.id)
                   );
@@ -1933,6 +2098,7 @@ export const DayView: React.FC<DayViewProps> = ({
                   <motion.div
                     layout
                     transition={{type: 'spring', stiffness: 420, damping: 32}}
+                    onLayoutAnimationComplete={() => scheduleLinesSync(120)}
                     key={todo.id}
                   >
                     <div
@@ -2056,11 +2222,29 @@ export const DayView: React.FC<DayViewProps> = ({
                       <div className="flex shrink-0 items-center gap-0.5">
                         <button
                           type="button"
+                          onClick={() =>
+                            void onUpdateTodoFields(todo.id, {is_starred: !todo.is_starred})
+                          }
+                          className={`rounded p-1 transition-colors ${
+                            todo.is_starred
+                              ? 'text-amber-500 hover:bg-amber-500/15'
+                              : 'opacity-45 hover:bg-black/10 hover:text-amber-500 hover:opacity-100'
+                          }`}
+                          title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                          aria-label="Stern umschalten"
+                        >
+                          <Star
+                            className="h-3.5 w-3.5"
+                            fill={todo.is_starred ? 'currentColor' : 'none'}
+                          />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => void cycleTodoPriority(todo)}
                           className="rounded px-1.5 py-0.5 text-[10px] font-semibold opacity-75 hover:bg-black/10 hover:opacity-100"
-                          title="Priorität wechseln (Normal → Niedrig → Mittel → Hoch)"
+                          title="Priorität wechseln (Niedrig → Mittel → Hoch)"
                         >
-                          {prioMeta.shortLabel || 'Prio'}
+                          {prioMeta.shortLabel}
                         </button>
 
                         {!done && subsetList.length > 1 && (
@@ -2257,12 +2441,12 @@ export const DayView: React.FC<DayViewProps> = ({
             {(() => {
               const theme = computeEventTheme(mobileOverlayOcc.colorHex);
               const subMap = new Map(mobileOverlayOcc.subEvents.map((s) => [s.id, s]));
-              const openMobileTodos = mobileOverlayOcc.todos.filter(
-                (t) => !isTodoCompletedOnDate(completions, t.id, selectedDate)
-              );
-              const doneMobileTodos = mobileOverlayOcc.todos.filter((t) =>
-                isTodoCompletedOnDate(completions, t.id, selectedDate)
-              );
+              const openMobileTodos = mobileOverlayOcc.todos
+                .filter((t) => !isTodoCompletedOnDate(completions, t.id, selectedDate))
+                .sort(compareTodosByPriority);
+              const doneMobileTodos = mobileOverlayOcc.todos
+                .filter((t) => isTodoCompletedOnDate(completions, t.id, selectedDate))
+                .sort(compareTodosByPriority);
               const isMobileDoneExpanded = expandedDoneEventKeys.has(
                 mobileOverlayOcc.occurrenceKey
               );
@@ -2335,10 +2519,29 @@ export const DayView: React.FC<DayViewProps> = ({
                       <div className="flex shrink-0 items-center gap-0.5">
                         <button
                           type="button"
+                          onClick={() =>
+                            void onUpdateTodoFields(todo.id, {is_starred: !todo.is_starred})
+                          }
+                          className={`rounded p-1 transition-colors ${
+                            todo.is_starred
+                              ? 'text-amber-500 hover:bg-amber-500/15'
+                              : 'opacity-45 hover:bg-black/10 hover:text-amber-500 hover:opacity-100'
+                          }`}
+                          title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                          aria-label="Stern umschalten"
+                        >
+                          <Star
+                            className="h-3.5 w-3.5"
+                            fill={todo.is_starred ? 'currentColor' : 'none'}
+                          />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => void cycleTodoPriority(todo)}
                           className="rounded px-1.5 py-1 text-[10px] font-semibold opacity-75 hover:bg-black/10"
+                          title="Priorität wechseln (Niedrig → Mittel → Hoch)"
                         >
-                          {prio.shortLabel || 'Prio'}
+                          {prio.shortLabel}
                         </button>
                         {!done && subset.length > 1 && (
                           <>

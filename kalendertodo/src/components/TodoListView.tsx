@@ -2,6 +2,7 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {motion} from 'motion/react';
 import {
   ArrowRightLeft,
+  CalendarDays,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -9,6 +10,7 @@ import {
   ListChecks,
   Plus,
   Repeat,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -33,11 +35,14 @@ import {
   toLocalDateStr,
 } from '../utils/date';
 import {
+  compareTodosByPriority,
   expandEventsForDates,
   getLooseTodosForDate,
   getPriorityMeta,
   isSubtaskCompletedOnDate,
   isTodoCompletedOnDate,
+  nextTodoPriority,
+  normalizeTodoPriority,
 } from '../utils/recurrence';
 
 type ScopeMode = 'day' | 'multi' | 'range' | 'all';
@@ -45,6 +50,7 @@ type ScopeMode = 'day' | 'multi' | 'range' | 'all';
 interface TodoListViewProps {
   selectedDate: string;
   onSelectDate: (dateStr: string) => void;
+  onOpenDay: (dateStr: string, focusOccurrenceKey?: string) => void;
   events: CalendarEvent[];
   exceptions: EventException[];
   categories: Category[];
@@ -56,11 +62,17 @@ interface TodoListViewProps {
   onQuickAddLooseTodo: (
     title: string,
     dateStr: string,
-    priority?: TodoPriority
+    priority?: TodoPriority,
+    isStarred?: boolean
   ) => Promise<void>;
   onUpdateTodoFields: (
     todoId: string,
-    patch: {title?: string; priority?: TodoPriority; subtasks?: TodoSubtask[]}
+    patch: {
+      title?: string;
+      priority?: TodoPriority;
+      subtasks?: TodoSubtask[];
+      is_starred?: boolean;
+    }
   ) => Promise<void>;
   onToggleTodoSubtask: (
     todoId: string,
@@ -83,6 +95,7 @@ interface UnifiedTodoRow {
   rowKey: string;
   todo: TodoItem;
   dateStr: string;
+  occurrenceKey: string | null;
   sourceLabel: string;
   subLabel: string | null;
   colorHex: string;
@@ -105,6 +118,7 @@ function buildDateSequence(startStr: string, endStr: string, maxDays = 180): str
 export const TodoListView: React.FC<TodoListViewProps> = ({
   selectedDate,
   onSelectDate,
+  onOpenDay,
   events,
   exceptions,
   categories,
@@ -128,9 +142,10 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
   const [rangeEnd, setRangeEnd] = useState<string>(() => addDays(selectedDate, 6));
 
   const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
-  const [sortByPriority, setSortByPriority] = useState<boolean>(true);
+  const [starredOnly, setStarredOnly] = useState<boolean>(false);
   const [quickTitle, setQuickTitle] = useState('');
-  const [quickPriority, setQuickPriority] = useState<TodoPriority>(0);
+  const [quickPriority, setQuickPriority] = useState<TodoPriority>(1);
+  const [quickStarred, setQuickStarred] = useState<boolean>(false);
   const [assignRowKey, setAssignRowKey] = useState<string | null>(null);
   const [expandedRowKeys, setExpandedRowKeys] = useState<Set<string>>(new Set());
   const [expandedDoneDates, setExpandedDoneDates] = useState<Set<string>>(
@@ -230,6 +245,7 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
             rowKey: `${d}::${occ.occurrenceKey}::${t.id}`,
             todo: t,
             dateStr: d,
+            occurrenceKey: occ.occurrenceKey,
             sourceLabel: occ.title,
             subLabel: sub ? sub.title : null,
             colorHex: occ.colorHex,
@@ -245,6 +261,7 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           rowKey: `${d}::loose::${t.id}`,
           todo: t,
           dateStr: d,
+          occurrenceKey: null,
           sourceLabel: 'Tages-To-Do',
           subLabel: null,
           colorHex: '#475569',
@@ -261,6 +278,7 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           rowKey: `undated::loose::${t.id}`,
           todo: t,
           dateStr: todayStr,
+          occurrenceKey: null,
           sourceLabel: 'Ohne Datum',
           subLabel: null,
           colorHex: '#475569',
@@ -275,12 +293,13 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
 
   const filteredRows = useMemo(() => {
     return rows.filter((row) => {
+      if (starredOnly && !row.todo.is_starred) return false;
       const done = isTodoCompletedOnDate(completions, row.todo.id, row.dateStr);
       if (filter === 'open') return !done;
       if (filter === 'done') return done;
       return true;
     });
-  }, [rows, completions, filter]);
+  }, [rows, completions, filter, starredOnly]);
 
   const doneCount = rows.filter((r) =>
     isTodoCompletedOnDate(completions, r.todo.id, r.dateStr)
@@ -299,13 +318,11 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
         groups.push({dateStr: r.dateStr, items: next});
       }
     }
-    if (sortByPriority) {
-      for (const g of groups) {
-        g.items.sort((a, b) => (b.todo.priority ?? 0) - (a.todo.priority ?? 0));
-      }
+    for (const g of groups) {
+      g.items.sort((a, b) => compareTodosByPriority(a.todo, b.todo));
     }
     return groups;
-  }, [filteredRows, sortByPriority]);
+  }, [filteredRows]);
 
   const headingLabel = useMemo(() => {
     if (scopeMode === 'day') return formatGermanDateFull(selectedDate);
@@ -384,14 +401,19 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setSortByPriority((v) => !v)}
-              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                sortByPriority
-                  ? 'border-slate-900 bg-slate-900 text-white'
+              onClick={() => setStarredOnly((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                starredOnly
+                  ? 'border-amber-300 bg-amber-50 text-amber-800'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
+              title="Nur To-Dos mit Stern anzeigen"
             >
-              Nach Priorität
+              <Star
+                className={`h-3.5 w-3.5 ${starredOnly ? 'text-amber-500' : 'text-slate-400'}`}
+                fill={starredOnly ? 'currentColor' : 'none'}
+              />
+              <span>Mit Stern</span>
             </button>
 
             <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
@@ -515,9 +537,15 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
             e.preventDefault();
             if (!quickTitle.trim()) return;
             const targetDate = scopeMode === 'range' ? rangeStart : selectedDate;
-            await onQuickAddLooseTodo(quickTitle.trim(), targetDate, quickPriority);
+            await onQuickAddLooseTodo(
+              quickTitle.trim(),
+              targetDate,
+              normalizeTodoPriority(quickPriority),
+              quickStarred
+            );
             setQuickTitle('');
-            setQuickPriority(0);
+            setQuickPriority(1);
+            setQuickStarred(false);
           }}
         >
           <input
@@ -527,17 +555,33 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
             placeholder="Neues Tages-To-Do eintragen..."
             className="min-w-[180px] flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
           />
-          <select
-            value={quickPriority}
-            onChange={(e) => setQuickPriority(Number(e.target.value) as TodoPriority)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 outline-none"
-            aria-label="Priorität"
+          <button
+            type="button"
+            onClick={() => setQuickStarred((v) => !v)}
+            className={`inline-flex items-center justify-center rounded-xl border px-3 py-2.5 text-xs transition-colors ${
+              quickStarred
+                ? 'border-amber-300 bg-amber-50 text-amber-500'
+                : 'border-slate-200 bg-white text-slate-400 hover:text-amber-500'
+            }`}
+            title={quickStarred ? 'Stern entfernen' : 'Mit Stern markieren'}
+            aria-label="Mit Stern markieren"
           >
-            <option value={0}>Prio: Normal</option>
-            <option value={1}>Prio: Niedrig</option>
-            <option value={2}>Prio: Mittel</option>
-            <option value={3}>Prio: Hoch</option>
-          </select>
+            <Star
+              className="h-4 w-4"
+              fill={quickStarred ? 'currentColor' : 'none'}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => setQuickPriority((prev) => nextTodoPriority(prev))}
+            className={`rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors ${
+              getPriorityMeta(quickPriority).className
+            }`}
+            title="Priorität durch Klick wechseln (Niedrig → Mittel → Hoch)"
+            aria-label="Priorität wechseln"
+          >
+            {getPriorityMeta(quickPriority).shortLabel}
+          </button>
           <button
             type="submit"
             className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 whitespace-nowrap"
@@ -677,21 +721,60 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                         </div>
 
                         <div className="flex shrink-0 items-center gap-1">
-                          <select
-                            value={row.todo.priority ?? 0}
-                            onChange={(e) =>
+                          <button
+                            type="button"
+                            onClick={() =>
                               void onUpdateTodoFields(row.todo.id, {
-                                priority: Number(e.target.value) as TodoPriority,
+                                is_starred: !row.todo.is_starred,
                               })
                             }
-                            className={`rounded-lg border px-2 py-1 text-[11px] font-medium outline-none ${prioMeta.className}`}
+                            className={`rounded-lg p-1.5 transition-colors ${
+                              row.todo.is_starred
+                                ? 'text-amber-500 hover:bg-amber-50'
+                                : 'text-slate-300 hover:bg-slate-200/70 hover:text-amber-500'
+                            }`}
+                            title={
+                              row.todo.is_starred
+                                ? 'Stern entfernen'
+                                : 'Mit Stern markieren'
+                            }
+                            aria-label="Stern umschalten"
+                          >
+                            <Star
+                              className="h-4 w-4"
+                              fill={row.todo.is_starred ? 'currentColor' : 'none'}
+                            />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onUpdateTodoFields(row.todo.id, {
+                                priority: nextTodoPriority(row.todo.priority),
+                              })
+                            }
+                            className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${prioMeta.className}`}
+                            title="Priorität wechseln (Niedrig → Mittel → Hoch)"
                             aria-label="Priorität ändern"
                           >
-                            <option value={0}>Normal</option>
-                            <option value={1}>Niedrig</option>
-                            <option value={2}>Mittel</option>
-                            <option value={3}>Hoch</option>
-                          </select>
+                            {prioMeta.shortLabel}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenDay(row.dateStr, row.occurrenceKey || undefined)
+                            }
+                            className="rounded-lg p-2 text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
+                            title={
+                              row.occurrenceKey
+                                ? 'Zur Tagesansicht mit Termin im Fokus'
+                                : 'Zur Tagesansicht'
+                            }
+                            aria-label="In Tagesansicht öffnen"
+                          >
+                            <CalendarDays className="h-4 w-4" />
+                          </button>
 
                           <button
                             type="button"

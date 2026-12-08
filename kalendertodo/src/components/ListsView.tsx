@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
+import {motion} from 'motion/react';
 import {
   ArrowDown,
   ArrowUp,
@@ -20,7 +21,11 @@ import type {
   TodoPriority,
   TodoSubtask,
 } from '../types/planner';
-import {getPriorityMeta} from '../utils/recurrence';
+import {
+  getPriorityMeta,
+  nextTodoPriority,
+  normalizeTodoPriority,
+} from '../utils/recurrence';
 
 const LIST_COLORS = [
   '#2563EB',
@@ -76,9 +81,8 @@ export const ListsView: React.FC<ListsViewProps> = ({
   const [editListColor, setEditListColor] = useState(LIST_COLORS[0]);
 
   const [newItemTitle, setNewItemTitle] = useState('');
-  const [newItemPriority, setNewItemPriority] = useState<TodoPriority>(0);
+  const [newItemPriority, setNewItemPriority] = useState<TodoPriority>(1);
   const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
-  const [sortByPriority, setSortByPriority] = useState(false);
 
   const [expandedItemIds, setExpandedItemIds] = useState<Set<string>>(new Set());
   const [subtaskInputs, setSubtaskInputs] = useState<Record<string, string>>({});
@@ -101,16 +105,14 @@ export const ListsView: React.FC<ListsViewProps> = ({
 
   const activeItemsRaw = useMemo(() => {
     if (!activeList) return [];
-    const listItems = items
+    return items
       .filter((it) => it.list_id === activeList.id)
-      .sort((a, b) => a.sort_order - b.sort_order);
-    if (sortByPriority) {
-      return [...listItems].sort(
-        (a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a.sort_order - b.sort_order
+      .sort(
+        (a, b) =>
+          normalizeTodoPriority(b.priority) - normalizeTodoPriority(a.priority) ||
+          a.sort_order - b.sort_order
       );
-    }
-    return listItems;
-  }, [activeList, items, sortByPriority]);
+  }, [activeList, items]);
 
   const filteredItems = useMemo(() => {
     return activeItemsRaw.filter((it) => {
@@ -403,7 +405,7 @@ export const ListsView: React.FC<ListsViewProps> = ({
                 )}
               </div>
 
-              {/* Filter & Sort Controls */}
+              {/* Filter Controls */}
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
                   {(
@@ -428,17 +430,9 @@ export const ListsView: React.FC<ListsViewProps> = ({
                   ))}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setSortByPriority((v) => !v)}
-                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                    sortByPriority
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  Nach Priorität sortieren
-                </button>
+                <span className="text-[11px] font-medium text-slate-400">
+                  Automatisch nach Priorität sortiert
+                </span>
               </div>
 
               {/* Quick Add Item */}
@@ -447,9 +441,13 @@ export const ListsView: React.FC<ListsViewProps> = ({
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!newItemTitle.trim()) return;
-                  await onCreateItem(activeList.id, newItemTitle.trim(), newItemPriority);
+                  await onCreateItem(
+                    activeList.id,
+                    newItemTitle.trim(),
+                    normalizeTodoPriority(newItemPriority)
+                  );
                   setNewItemTitle('');
-                  setNewItemPriority(0);
+                  setNewItemPriority(1);
                 }}
               >
                 <input
@@ -459,19 +457,19 @@ export const ListsView: React.FC<ListsViewProps> = ({
                   placeholder="Neuen Listeneintrag hinzufügen..."
                   className="min-w-[180px] flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
                 />
-                <select
-                  value={newItemPriority}
-                  onChange={(e) =>
-                    setNewItemPriority(Number(e.target.value) as TodoPriority)
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNewItemPriority((prev) => nextTodoPriority(prev))
                   }
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 outline-none"
-                  aria-label="Priorität"
+                  className={`rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors ${
+                    getPriorityMeta(newItemPriority).className
+                  }`}
+                  title="Priorität durch Klick wechseln (Niedrig → Mittel → Hoch)"
+                  aria-label="Priorität wechseln"
                 >
-                  <option value={0}>Prio: Normal</option>
-                  <option value={1}>Prio: Niedrig</option>
-                  <option value={2}>Prio: Mittel</option>
-                  <option value={3}>Prio: Hoch</option>
-                </select>
+                  {getPriorityMeta(newItemPriority).shortLabel}
+                </button>
                 <button
                   type="submit"
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 whitespace-nowrap"
@@ -499,41 +497,43 @@ export const ListsView: React.FC<ListsViewProps> = ({
                       const prioMeta = getPriorityMeta(item.priority);
 
                       return (
-                        <div
+                        <motion.div
+                          layout
+                          transition={{type: 'spring', stiffness: 420, damping: 32}}
                           key={item.id}
-                          draggable={!sortByPriority}
-                          onDragStart={() => setDraggingItemId(item.id)}
-                          onDragOver={(e) => {
-                            if (!sortByPriority && draggingItemId && draggingItemId !== item.id) {
-                              e.preventDefault();
-                            }
-                          }}
-                          onDrop={async (e) => {
-                            e.preventDefault();
-                            if (!draggingItemId || draggingItemId === item.id || sortByPriority) {
-                              return;
-                            }
-                            const ids = activeItemsRaw.map((x) => x.id);
-                            const from = ids.indexOf(draggingItemId);
-                            const to = ids.indexOf(item.id);
-                            setDraggingItemId(null);
-                            if (from !== -1 && to !== -1) {
-                              const next = [...ids];
-                              const [moved] = next.splice(from, 1);
-                              next.splice(to, 0, moved);
-                              await onReorderItems(next);
-                            }
-                          }}
-                          onDragEnd={() => setDraggingItemId(null)}
-                          className={`px-4 py-3 hover:bg-slate-50/80 ${
-                            draggingItemId === item.id ? 'opacity-50' : ''
-                          }`}
                         >
+                          <div
+                            draggable
+                            onDragStart={() => setDraggingItemId(item.id)}
+                            onDragOver={(e) => {
+                              if (draggingItemId && draggingItemId !== item.id) {
+                                e.preventDefault();
+                              }
+                            }}
+                            onDrop={async (e) => {
+                              e.preventDefault();
+                              if (!draggingItemId || draggingItemId === item.id) {
+                                return;
+                              }
+                              const ids = activeItemsRaw.map((x) => x.id);
+                              const from = ids.indexOf(draggingItemId);
+                              const to = ids.indexOf(item.id);
+                              setDraggingItemId(null);
+                              if (from !== -1 && to !== -1) {
+                                const next = [...ids];
+                                const [moved] = next.splice(from, 1);
+                                next.splice(to, 0, moved);
+                                await onReorderItems(next);
+                              }
+                            }}
+                            onDragEnd={() => setDraggingItemId(null)}
+                            className={`px-4 py-3 hover:bg-slate-50/80 ${
+                              draggingItemId === item.id ? 'opacity-50' : ''
+                            }`}
+                          >
                           <div className="flex min-h-[44px] items-center justify-between gap-2">
                             <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                              {!sortByPriority && (
-                                <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-300" />
-                              )}
+                              <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-300" />
                               <button
                                 type="button"
                                 onClick={() =>
@@ -573,47 +573,39 @@ export const ListsView: React.FC<ListsViewProps> = ({
                                   )}
                                 </div>
 
-                                {(prioMeta.shortLabel || subtasks.length > 0) && (
-                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                                    {prioMeta.shortLabel && (
-                                      <span className="font-semibold text-slate-700">
-                                        Priorität: {prioMeta.shortLabel}
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                                  <span className="font-semibold text-slate-700">
+                                    Priorität: {prioMeta.shortLabel}
+                                  </span>
+                                  {subtasks.length > 0 && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono-tabular inline-flex items-center gap-1 font-semibold text-slate-700">
+                                        <ListChecks className="h-3.5 w-3.5 text-slate-400" />
+                                        {doneSubCount} von {subtasks.length} abgeschlossen
                                       </span>
-                                    )}
-                                    {subtasks.length > 0 && (
-                                      <>
-                                        {prioMeta.shortLabel && (
-                                          <span aria-hidden="true">·</span>
-                                        )}
-                                        <span className="font-mono-tabular inline-flex items-center gap-1 font-semibold text-slate-700">
-                                          <ListChecks className="h-3.5 w-3.5 text-slate-400" />
-                                          {doneSubCount} von {subtasks.length} abgeschlossen
-                                        </span>
-                                      </>
-                                    )}
-                                  </div>
-                                )}
+                                    </>
+                                  )}
+                                </div>
                               </button>
                             </div>
 
                             <div className="flex shrink-0 items-center gap-1">
-                              <select
-                                value={item.priority ?? 0}
-                                onChange={(e) =>
+                              <button
+                                type="button"
+                                onClick={() =>
                                   void onUpdateItem(item.id, {
-                                    priority: Number(e.target.value) as TodoPriority,
+                                    priority: nextTodoPriority(item.priority),
                                   })
                                 }
-                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium outline-none ${prioMeta.className}`}
+                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${prioMeta.className}`}
+                                title="Priorität durch Klick wechseln (Niedrig → Mittel → Hoch)"
                                 aria-label="Priorität ändern"
                               >
-                                <option value={0}>Normal</option>
-                                <option value={1}>Niedrig</option>
-                                <option value={2}>Mittel</option>
-                                <option value={3}>Hoch</option>
-                              </select>
+                                {prioMeta.shortLabel}
+                              </button>
 
-                              {!sortByPriority && activeItemsRaw.length > 1 && (
+                              {activeItemsRaw.length > 1 && (
                                 <>
                                   <button
                                     type="button"
@@ -717,7 +709,8 @@ export const ListsView: React.FC<ListsViewProps> = ({
                               </form>
                             </div>
                           )}
-                        </div>
+                          </div>
+                        </motion.div>
                       );
                     })}
                   </div>

@@ -266,6 +266,7 @@ export default function App() {
                 onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
                 onCreateEventTodo={planner.createEventTodo}
                 onReassignTodo={planner.reassignTodo}
+                onUpdateTodoFields={planner.updateTodoFields}
                 onOpenAttachment={handleOpenAttachment}
               />
             )}
@@ -307,6 +308,11 @@ export default function App() {
               <TodoListView
                 selectedDate={selectedDate}
                 onSelectDate={setSelectedDate}
+                onOpenDay={(dateStr, focusKey) => {
+                  setSelectedDate(dateStr);
+                  setFocusedOccurrenceKey(focusKey || null);
+                  setViewMode('day');
+                }}
                 events={planner.data.events}
                 exceptions={planner.data.exceptions}
                 categories={planner.data.categories}
@@ -315,8 +321,8 @@ export default function App() {
                 allTodos={planner.data.todos}
                 completions={planner.data.completions}
                 onToggleTodo={planner.toggleTodoCompletion}
-                onQuickAddLooseTodo={(title, d, priority) =>
-                  planner.createLooseTodo(title, d, null, priority ?? 0)
+                onQuickAddLooseTodo={(title, d, priority, isStarred) =>
+                  planner.createLooseTodo(title, d, null, priority ?? 1, [], Boolean(isStarred))
                 }
                 onUpdateTodoFields={planner.updateTodoFields}
                 onToggleTodoSubtask={planner.toggleTodoSubtask}

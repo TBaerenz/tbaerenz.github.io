@@ -9,7 +9,7 @@ export interface RecurrenceRule {
   until?: string | null;
 }
 
-export type TodoPriority = 0 | 1 | 2 | 3; // 0 = Normal, 1 = Niedrig, 2 = Mittel, 3 = Hoch
+export type TodoPriority = 0 | 1 | 2 | 3; // Legacy 0 treated as 1 (Niedrig), 1 = Niedrig, 2 = Mittel, 3 = Hoch
 
 export interface TodoSubtask {
   id: string;
@@ -71,6 +71,7 @@ export interface TodoItem {
   title: string;
   sort_order: number;
   priority: TodoPriority;
+  is_starred?: boolean;
   subtasks: TodoSubtask[];
   recurrence_rule: RecurrenceRule | null;
   created_at: string;

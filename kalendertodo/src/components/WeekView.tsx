@@ -13,6 +13,7 @@ import {
   Repeat,
   RotateCw,
   Settings2,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import type {
   EventOccurrence,
   TodoCompletion,
   TodoItem,
+  TodoPriority,
   ViewMode,
 } from '../types/planner';
 import {computeEventTheme} from '../utils/color';
@@ -39,7 +41,13 @@ import {
   snapMinutes,
   toLocalDateStr,
 } from '../utils/date';
-import {getLooseTodosForDate, isTodoCompletedOnDate} from '../utils/recurrence';
+import {
+  compareTodosByPriority,
+  getLooseTodosForDate,
+  getPriorityMeta,
+  isTodoCompletedOnDate,
+  nextTodoPriority,
+} from '../utils/recurrence';
 
 interface WeekViewProps {
   selectedDate: string;
@@ -78,6 +86,10 @@ interface WeekViewProps {
     targetEventId: string | null,
     targetSubEventId: string | null,
     fallbackDueDate?: string
+  ) => Promise<void>;
+  onUpdateTodoFields?: (
+    todoId: string,
+    patch: {is_starred?: boolean; priority?: TodoPriority}
   ) => Promise<void>;
   onOpenAttachment: (att: AttachmentItem) => void;
 }
@@ -156,6 +168,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   onQuickAddLooseTodo,
   onCreateEventTodo,
   onReassignTodo,
+  onUpdateTodoFields,
   onOpenAttachment,
 }) => {
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
@@ -299,6 +312,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
     timerId: number;
     activated: boolean;
   } | null>(null);
+  const createActiveRef = useRef(false);
+  const dragRef = useRef<DragInteraction | null>(null);
+  dragRef.current = drag;
 
   const pendingTouchEventTapRef = useRef<{
     occ: EventOccurrence;
@@ -410,6 +426,24 @@ export const WeekView: React.FC<WeekViewProps> = ({
   useEffect(() => {
     if (!drag && !pointerActive) return;
 
+    const finishCreate = (createState: Extract<DragInteraction, {mode: 'create'}>) => {
+      const startM = Math.min(createState.startMinutes, createState.currentMinutes);
+      const rawEndM = Math.max(createState.startMinutes, createState.currentMinutes);
+      const endM = Math.max(startM + 15, rawEndM === startM ? startM + 15 : rawEndM);
+      const dateStr = displayedDates[createState.dayIndex];
+      createActiveRef.current = false;
+      dragRef.current = null;
+      setPointerActive(false);
+      setDrag(null);
+      if (dateStr) {
+        onCreateEventAt(
+          dateStr,
+          minutesToTimeStr(startM),
+          minutesToTimeStr(clampMinutes(endM, 15, MINUTES_IN_DAY))
+        );
+      }
+    };
+
     const handlePointerMove = (e: PointerEvent) => {
       if (pendingTouchEventTapRef.current) {
         const dx = Math.abs(e.clientX - pendingTouchEventTapRef.current.startClientX);
@@ -425,58 +459,66 @@ export const WeekView: React.FC<WeekViewProps> = ({
         if (dx > 8 || dy > 8) {
           window.clearTimeout(pendingCreateRef.current.timerId);
           if (pendingCreateRef.current.pointerType === 'touch') {
-            // On touch: movement means scrolling — NEVER start create drag!
+            // On touch BEFORE hold activates: movement means scrolling — never create!
             pendingCreateRef.current = null;
+            createActiveRef.current = false;
             setPointerActive(false);
             return;
           }
           // Desktop mouse drag immediately creates
           pendingCreateRef.current.activated = true;
+          createActiveRef.current = true;
           const p = pendingCreateRef.current;
-          setDrag({
+          const nextDrag: DragInteraction = {
             mode: 'create',
             dayIndex: p.dayIndex,
             startMinutes: p.startMinutes,
             currentMinutes: yToMinutes(e.clientX, e.clientY),
-          });
+          };
+          dragRef.current = nextDrag;
+          setDrag(nextDrag);
         }
         return;
       }
 
-      if (!drag) return;
+      const activeDrag = dragRef.current || drag;
+      if (!activeDrag) return;
 
-      if (drag.mode === 'zoom') {
-        const dy = getLogicalPointerY(e.clientX, e.clientY) - drag.startLogicalY;
+      if (activeDrag.mode === 'zoom') {
+        const dy = getLogicalPointerY(e.clientX, e.clientY) - activeDrag.startLogicalY;
         const nextHeight = Math.max(
           28,
-          Math.min(140, Math.round(drag.startHourHeight + dy * 0.45))
+          Math.min(140, Math.round(activeDrag.startHourHeight + dy * 0.45))
         );
         setHourHeight(nextHeight);
         const scroller = scrollContainerRef.current;
         if (scroller) {
           scroller.scrollTop = Math.max(
             0,
-            drag.anchorHour * nextHeight - drag.pointerOffsetInScroller
+            activeDrag.anchorHour * nextHeight - activeDrag.pointerOffsetInScroller
           );
         }
         return;
       }
 
-      if (drag.mode === 'create') {
+      if (activeDrag.mode === 'create') {
         const cur = yToMinutes(e.clientX, e.clientY);
-        setDrag((prev) =>
-          prev && prev.mode === 'create' ? {...prev, currentMinutes: cur} : prev
-        );
-      } else if (drag.mode === 'move') {
-        const dx = Math.abs(e.clientX - drag.startClientX);
-        const dy = Math.abs(e.clientY - drag.startClientY);
-        const moved = drag.hasMoved || dx > 5 || dy > 5;
+        setDrag((prev) => {
+          if (!prev || prev.mode !== 'create') return prev;
+          const next = {...prev, currentMinutes: cur};
+          dragRef.current = next;
+          return next;
+        });
+      } else if (activeDrag.mode === 'move') {
+        const dx = Math.abs(e.clientX - activeDrag.startClientX);
+        const dy = Math.abs(e.clientY - activeDrag.startClientY);
+        const moved = activeDrag.hasMoved || dx > 5 || dy > 5;
         const nextDay = xToDayIndex(e.clientX, e.clientY);
         const pointerMins = yToMinutes(e.clientX, e.clientY);
         const nextStart = clampMinutes(
-          snapMinutes(pointerMins - drag.offsetMinutes),
+          snapMinutes(pointerMins - activeDrag.offsetMinutes),
           0,
-          MINUTES_IN_DAY - drag.durationMinutes
+          MINUTES_IN_DAY - activeDrag.durationMinutes
         );
         setDrag((prev) =>
           prev && prev.mode === 'move'
@@ -488,11 +530,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
               }
             : prev
         );
-      } else if (drag.mode === 'resize') {
+      } else if (activeDrag.mode === 'resize') {
         const pointerMins = yToMinutes(e.clientX, e.clientY);
         const nextEnd = clampMinutes(
-          Math.max(drag.occ.startMinutes + 15, pointerMins),
-          drag.occ.startMinutes + 15,
+          Math.max(activeDrag.occ.startMinutes + 15, pointerMins),
+          activeDrag.occ.startMinutes + 15,
           MINUTES_IN_DAY
         );
         setDrag((prev) =>
@@ -503,11 +545,49 @@ export const WeekView: React.FC<WeekViewProps> = ({
       }
     };
 
-    const handlePointerCancel = () => {
+    const handleTouchMove = (e: TouchEvent) => {
+      const touch = e.touches[0];
+      if (!touch) return;
+      if (pendingTouchEventTapRef.current) {
+        const dx = Math.abs(touch.clientX - pendingTouchEventTapRef.current.startClientX);
+        const dy = Math.abs(touch.clientY - pendingTouchEventTapRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          pendingTouchEventTapRef.current.moved = true;
+        }
+      }
+      if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
+        const dx = Math.abs(touch.clientX - pendingCreateRef.current.startClientX);
+        const dy = Math.abs(touch.clientY - pendingCreateRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          window.clearTimeout(pendingCreateRef.current.timerId);
+          pendingCreateRef.current = null;
+          createActiveRef.current = false;
+          setPointerActive(false);
+        }
+        return;
+      }
+      if (createActiveRef.current || dragRef.current?.mode === 'create') {
+        if (e.cancelable) e.preventDefault();
+        const cur = yToMinutes(touch.clientX, touch.clientY);
+        setDrag((prev) => {
+          if (!prev || prev.mode !== 'create') return prev;
+          const next = {...prev, currentMinutes: cur};
+          dragRef.current = next;
+          return next;
+        });
+      }
+    };
+
+    const handlePointerCancel = (e?: Event) => {
+      if (e?.type === 'pointercancel' && createActiveRef.current) {
+        return;
+      }
       if (pendingCreateRef.current) {
         window.clearTimeout(pendingCreateRef.current.timerId);
         pendingCreateRef.current = null;
       }
+      createActiveRef.current = false;
+      dragRef.current = null;
       pendingTouchEventTapRef.current = null;
       setPointerActive(false);
       setDrag(null);
@@ -530,77 +610,91 @@ export const WeekView: React.FC<WeekViewProps> = ({
         pendingCreateRef.current = null;
         setPointerActive(false);
         if (!activated) {
+          createActiveRef.current = false;
           onOpenDay(dateStr);
           return;
         }
       }
 
-      if (!drag) {
+      const activeDrag = dragRef.current || drag;
+      if (!activeDrag) {
+        createActiveRef.current = false;
         setPointerActive(false);
         return;
       }
 
-      if (drag.mode === 'zoom') {
+      if (activeDrag.mode === 'zoom') {
+        dragRef.current = null;
         setDrag(null);
         return;
       }
 
-      if (drag.mode === 'create') {
-        const startM = Math.min(drag.startMinutes, drag.currentMinutes);
-        const rawEndM = Math.max(drag.startMinutes, drag.currentMinutes);
-        const endM = Math.max(startM + 15, rawEndM === startM ? startM + 15 : rawEndM);
-        const dateStr = displayedDates[drag.dayIndex];
-        if (dateStr) {
-          onCreateEventAt(
-            dateStr,
-            minutesToTimeStr(startM),
-            minutesToTimeStr(clampMinutes(endM, 15, MINUTES_IN_DAY))
-          );
-        }
-      } else if (drag.mode === 'move') {
-        if (!drag.hasMoved) {
-          scheduleOpenDayOrEdit(drag.occ, 'mouse');
+      if (activeDrag.mode === 'create') {
+        finishCreate(activeDrag);
+        return;
+      } else if (activeDrag.mode === 'move') {
+        if (!activeDrag.hasMoved) {
+          scheduleOpenDayOrEdit(activeDrag.occ, 'mouse');
         } else {
-          const targetDate = displayedDates[drag.currentDayIndex];
+          const targetDate = displayedDates[activeDrag.currentDayIndex];
           if (targetDate) {
-            const changedDate = targetDate !== drag.occ.displayDate;
-            const changedTime = drag.currentStartMinutes !== drag.occ.startMinutes;
+            const changedDate = targetDate !== activeDrag.occ.displayDate;
+            const changedTime = activeDrag.currentStartMinutes !== activeDrag.occ.startMinutes;
             if (changedDate || changedTime) {
               const newStartIso = dateAndTimeToIso(
                 targetDate,
-                minutesToTimeStr(drag.currentStartMinutes)
+                minutesToTimeStr(activeDrag.currentStartMinutes)
               );
               const newEndIso = dateAndTimeToIso(
                 targetDate,
-                minutesToTimeStr(drag.currentStartMinutes + drag.durationMinutes)
+                minutesToTimeStr(activeDrag.currentStartMinutes + activeDrag.durationMinutes)
               );
-              onMoveOrResize(drag.occ.event, drag.occ.originalDate, newStartIso, newEndIso);
+              onMoveOrResize(activeDrag.occ.event, activeDrag.occ.originalDate, newStartIso, newEndIso);
             }
           }
         }
-      } else if (drag.mode === 'resize') {
-        if (drag.hasResized && drag.currentEndMinutes !== drag.occ.endMinutes) {
+      } else if (activeDrag.mode === 'resize') {
+        if (activeDrag.hasResized && activeDrag.currentEndMinutes !== activeDrag.occ.endMinutes) {
           const newStartIso = dateAndTimeToIso(
-            drag.occ.displayDate,
-            minutesToTimeStr(drag.occ.startMinutes)
+            activeDrag.occ.displayDate,
+            minutesToTimeStr(activeDrag.occ.startMinutes)
           );
           const newEndIso = dateAndTimeToIso(
-            drag.occ.displayDate,
-            minutesToTimeStr(drag.currentEndMinutes)
+            activeDrag.occ.displayDate,
+            minutesToTimeStr(activeDrag.currentEndMinutes)
           );
-          onMoveOrResize(drag.occ.event, drag.occ.originalDate, newStartIso, newEndIso);
+          onMoveOrResize(activeDrag.occ.event, activeDrag.occ.originalDate, newStartIso, newEndIso);
         }
       }
+      dragRef.current = null;
       setDrag(null);
+    };
+
+    const handleTouchEnd = () => {
+      if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
+        window.clearTimeout(pendingCreateRef.current.timerId);
+        pendingCreateRef.current = null;
+        setPointerActive(false);
+        return;
+      }
+      if (createActiveRef.current && dragRef.current?.mode === 'create') {
+        finishCreate(dragRef.current);
+      }
     };
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
     window.addEventListener('pointercancel', handlePointerCancel);
+    window.addEventListener('touchmove', handleTouchMove, {passive: false});
+    window.addEventListener('touchend', handleTouchEnd);
+    window.addEventListener('touchcancel', handlePointerCancel);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerCancel);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleTouchEnd);
+      window.removeEventListener('touchcancel', handlePointerCancel);
     };
   });
 
@@ -875,6 +969,28 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   {todo.title}
                                 </span>
                               </button>
+                              {onUpdateTodoFields && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void onUpdateTodoFields(todo.id, {
+                                      is_starred: !todo.is_starred,
+                                    })
+                                  }
+                                  className={`shrink-0 rounded p-1 ${
+                                    todo.is_starred
+                                      ? 'text-amber-500 hover:bg-amber-50'
+                                      : 'text-slate-300 hover:bg-slate-200/70 hover:text-amber-500'
+                                  }`}
+                                  title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                                  aria-label="Stern umschalten"
+                                >
+                                  <Star
+                                    className="h-3 w-3"
+                                    fill={todo.is_starred ? 'currentColor' : 'none'}
+                                  />
+                                </button>
+                              )}
                               {dayOccs.length > 0 && (
                                 <button
                                   type="button"
@@ -973,14 +1089,21 @@ export const WeekView: React.FC<WeekViewProps> = ({
         })}
       </div>
 
-      {/* Scrollable 24h Time Grid (touch-pan-y prevents accidental drag/scroll fights) */}
+      {/* Scrollable 24h Time Grid (touch-pan-y until long-press activates create) */}
       <div
         ref={scrollContainerRef}
-        className="relative flex-1 overflow-y-auto overflow-x-hidden touch-pan-y"
+        className={`relative flex-1 overflow-y-auto overflow-x-hidden ${
+          drag?.mode === 'create' ? 'touch-none' : 'touch-pan-y'
+        }`}
       >
         <div
           ref={gridBodyRef}
-          className="relative grid"
+          onContextMenu={(e) => {
+            if (createActiveRef.current || pendingCreateRef.current) {
+              e.preventDefault();
+            }
+          }}
+          className="relative grid select-none"
           style={{...gridColsStyle, height: 24 * hourHeight}}
         >
           {/* Left Time Ruler (Drag vertically to scale hour height) */}
@@ -1049,17 +1172,25 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   const startClientX = e.clientX;
                   const startClientY = e.clientY;
                   const pointerType = e.pointerType || 'mouse';
-                  const holdMs = pointerType === 'touch' ? 500 : 350;
+                  const holdMs = pointerType === 'touch' ? 480 : 350;
 
                   const timerId = window.setTimeout(() => {
                     if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
                       pendingCreateRef.current.activated = true;
-                      setDrag({
+                      createActiveRef.current = true;
+                      try {
+                        navigator.vibrate?.(15);
+                      } catch {
+                        // ignore
+                      }
+                      const nextDrag: DragInteraction = {
                         mode: 'create',
                         dayIndex,
                         startMinutes: startM,
                         currentMinutes: startM,
-                      });
+                      };
+                      dragRef.current = nextDrag;
+                      setDrag(nextDrag);
                     }
                   }, holdMs);
 
@@ -1148,11 +1279,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   const cardSurfaceText = occ.isCancelled ? '#64748B' : theme.surfaceText;
                   const cardMutedText = occ.isCancelled ? '#94A3B8' : theme.surfaceMutedText;
 
+                  const sortedOccTodos = [...occ.todos].sort(compareTodosByPriority);
                   const tabItems: Array<
                     | {kind: 'todo'; id: string; label: string; todo: TodoItem}
                     | {kind: 'attachment'; id: string; label: string; att: AttachmentItem}
                   > = [
-                    ...occ.todos.map((t) => ({
+                    ...sortedOccTodos.map((t) => ({
                       kind: 'todo' as const,
                       id: t.id,
                       label: t.title,
@@ -1866,19 +1998,73 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                         {selectedTab.label}
                                       </span>
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setAssignPickerTodoId(
-                                          pickerOpen ? null : `pop::${selectedTab.id}`
-                                        )
-                                      }
-                                      className="shrink-0 rounded p-1 text-slate-500 hover:bg-white/70 hover:text-slate-900"
-                                      title="Anderem Termin / Untertermin zuweisen"
-                                      aria-label="Zuweisen"
-                                    >
-                                      <ArrowRightLeft className="h-3.5 w-3.5" />
-                                    </button>
+                                    <div className="flex shrink-0 items-center gap-0.5">
+                                      {onUpdateTodoFields && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void onUpdateTodoFields(selectedTab.id, {
+                                                is_starred: !selectedTab.todo.is_starred,
+                                              })
+                                            }
+                                            className={`rounded p-1 ${
+                                              selectedTab.todo.is_starred
+                                                ? 'text-amber-500 hover:bg-white/70'
+                                                : 'text-slate-400 hover:bg-white/70 hover:text-amber-500'
+                                            }`}
+                                            title={
+                                              selectedTab.todo.is_starred
+                                                ? 'Stern entfernen'
+                                                : 'Mit Stern markieren'
+                                            }
+                                            aria-label="Stern umschalten"
+                                          >
+                                            <Star
+                                              className="h-3.5 w-3.5"
+                                              fill={
+                                                selectedTab.todo.is_starred
+                                                  ? 'currentColor'
+                                                  : 'none'
+                                              }
+                                            />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void onUpdateTodoFields(selectedTab.id, {
+                                                priority: nextTodoPriority(
+                                                  selectedTab.todo.priority
+                                                ),
+                                              })
+                                            }
+                                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                              getPriorityMeta(selectedTab.todo.priority)
+                                                .className
+                                            }`}
+                                            title="Priorität wechseln (Niedrig → Mittel → Hoch)"
+                                          >
+                                            {
+                                              getPriorityMeta(selectedTab.todo.priority)
+                                                .shortLabel
+                                            }
+                                          </button>
+                                        </>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setAssignPickerTodoId(
+                                            pickerOpen ? null : `pop::${selectedTab.id}`
+                                          )
+                                        }
+                                        className="shrink-0 rounded p-1 text-slate-500 hover:bg-white/70 hover:text-slate-900"
+                                        title="Anderem Termin / Untertermin zuweisen"
+                                        aria-label="Zuweisen"
+                                      >
+                                        <ArrowRightLeft className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
                                   </div>
 
                                   {pickerOpen && (

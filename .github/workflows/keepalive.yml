@@ -1,0 +1,68 @@
+name: Keepalive (GitHub Actions & Supabase)
+
+on:
+  schedule:
+    # Alle 3 Tage um 08:00 UTC -> verhindert sowohl das 7-Tage-Supabase-Limit als auch den 60/90-Tage-GitHub-Timeout
+    - cron: '0 8 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: GitHub Actions Timestamp ausgeben
+        shell: bash
+        run: |
+          if [ -f ./kalendertodo/scripts/github-keepalive.mjs ]; then
+            node ./kalendertodo/scripts/github-keepalive.mjs
+          else
+            node ./scripts/github-keepalive.mjs
+          fi
+
+      - name: Supabase Free-Tier Keepalive (Dummy-Tabelle pingen)
+        shell: bash
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -f ./kalendertodo/scripts/supabase-keepalive.mjs ]; then
+            node ./kalendertodo/scripts/supabase-keepalive.mjs
+          else
+            node ./scripts/supabase-keepalive.mjs
+          fi
+
+      - name: Repo-Aktivität auffrischen (verhindert Inaktivitäts-Timeout)
+        shell: bash
+        run: |
+          LAST_COMMIT_TS=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+          NOW_TS=$(date +%s)
+          AGE_DAYS=$(( (NOW_TS - LAST_COMMIT_TS) / 86400 ))
+          echo "Alter des letzten Commits: ${AGE_DAYS} Tage"
+
+          if [ "$AGE_DAYS" -ge 20 ] || [ ! -f .github/keepalive.txt ]; then
+            if [ -f ./kalendertodo/scripts/github-keepalive.mjs ]; then
+              node ./kalendertodo/scripts/github-keepalive.mjs --write-file --file .github/keepalive.txt
+            else
+              node ./scripts/github-keepalive.mjs --write-file --file .github/keepalive.txt
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/keepalive.txt
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: keepalive timestamp [skip ci]"
+              git push
+            fi
+          fi

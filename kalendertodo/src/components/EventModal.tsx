@@ -13,6 +13,7 @@ import {
   Palette,
   Plus,
   Repeat,
+  Star,
   Trash2,
   Upload,
   X,
@@ -40,6 +41,8 @@ import {
   getPriorityMeta,
   isSubtaskCompletedOnDate,
   isTodoCompletedOnDate,
+  nextTodoPriority,
+  normalizeTodoPriority,
 } from '../utils/recurrence';
 import {ColorWheel} from './ColorWheel';
 
@@ -77,7 +80,11 @@ function normalizeTimeForInput(t: string): string {
 }
 
 function sortDraftsByPriority(list: ModalTodoDraft[]): ModalTodoDraft[] {
-  return [...list].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+  return [...list].sort(
+    (a, b) =>
+      normalizeTodoPriority(b.priority) - normalizeTodoPriority(a.priority) ||
+      Number(Boolean(b.is_starred)) - Number(Boolean(a.is_starred))
+  );
 }
 
 export const EventModal: React.FC<EventModalProps> = ({
@@ -111,7 +118,8 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [newTodoTitle, setNewTodoTitle] = useState('');
   const [newTodoSubKey, setNewTodoSubKey] = useState<string>('');
   const [newTodoSingleOnly, setNewTodoSingleOnly] = useState<boolean>(false);
-  const [newTodoPriority, setNewTodoPriority] = useState<TodoPriority>(0);
+  const [newTodoPriority, setNewTodoPriority] = useState<TodoPriority>(1);
+  const [newTodoStarred, setNewTodoStarred] = useState<boolean>(false);
 
   const [expandedTodoKeys, setExpandedTodoKeys] = useState<Record<string, boolean>>({});
   const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
@@ -166,7 +174,8 @@ export const EventModal: React.FC<EventModalProps> = ({
           title: t.title,
           subEventKey: t.subEventKey,
           due_date: t.due_date ?? null,
-          priority: t.priority ?? 0,
+          priority: normalizeTodoPriority(t.priority),
+          is_starred: Boolean(t.is_starred),
           subtasks: t.subtasks ?? [],
           recurrence_rule: t.recurrence_rule,
         })),
@@ -206,7 +215,8 @@ export const EventModal: React.FC<EventModalProps> = ({
     setNewTodoTitle('');
     setNewTodoSubKey('');
     setNewTodoSingleOnly(false);
-    setNewTodoPriority(0);
+    setNewTodoPriority(1);
+    setNewTodoStarred(false);
     setExpandedTodoKeys({});
     setSubtaskDrafts({});
     setShowCompletedTodos(false);
@@ -228,7 +238,8 @@ export const EventModal: React.FC<EventModalProps> = ({
           title: t.title,
           subEventKey: t.sub_event_id,
           due_date: t.due_date ?? null,
-          priority: t.priority ?? 0,
+          priority: normalizeTodoPriority(t.priority),
+          is_starred: Boolean(t.is_starred),
           subtasks: t.subtasks || [],
           recurrence_rule: t.recurrence_rule,
         }))
@@ -584,14 +595,16 @@ export const EventModal: React.FC<EventModalProps> = ({
           title: newTodoTitle.trim(),
           subEventKey: newTodoSubKey || null,
           due_date: recurrence && newTodoSingleOnly ? dateStr : null,
-          priority: newTodoPriority,
+          priority: normalizeTodoPriority(newTodoPriority),
+          is_starred: newTodoStarred,
           subtasks: [],
           recurrence_rule: null,
         },
       ])
     );
     setNewTodoTitle('');
-    setNewTodoPriority(0);
+    setNewTodoPriority(1);
+    setNewTodoStarred(false);
   };
 
   const moveTodoByKey = (fromKey: string, delta: -1 | 1, subsetKeys: string[]) => {
@@ -1073,19 +1086,35 @@ export const EventModal: React.FC<EventModalProps> = ({
                     placeholder="Neues To-Do..."
                     className="min-w-[160px] flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-blue-500"
                   />
-                  <select
-                    value={newTodoPriority}
-                    onChange={(e) =>
-                      setNewTodoPriority(Number(e.target.value) as TodoPriority)
-                    }
-                    className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs outline-none"
-                    aria-label="Priorität"
+                  <button
+                    type="button"
+                    onClick={() => setNewTodoStarred((v) => !v)}
+                    className={`inline-flex items-center justify-center rounded-xl border px-2.5 py-2 text-xs transition-colors ${
+                      newTodoStarred
+                        ? 'border-amber-300 bg-amber-50 text-amber-500'
+                        : 'border-slate-200 bg-white text-slate-400 hover:text-amber-500'
+                    }`}
+                    title={newTodoStarred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                    aria-label="Mit Stern markieren"
                   >
-                    <option value={0}>Priorität: Normal</option>
-                    <option value={1}>Priorität: Niedrig</option>
-                    <option value={2}>Priorität: Mittel</option>
-                    <option value={3}>Priorität: Hoch</option>
-                  </select>
+                    <Star
+                      className="h-3.5 w-3.5"
+                      fill={newTodoStarred ? 'currentColor' : 'none'}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewTodoPriority((prev) => nextTodoPriority(prev))
+                    }
+                    className={`rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors ${
+                      getPriorityMeta(newTodoPriority).className
+                    }`}
+                    title="Priorität durch Klick wechseln (Niedrig → Mittel → Hoch)"
+                    aria-label="Priorität wechseln"
+                  >
+                    {getPriorityMeta(newTodoPriority).shortLabel}
+                  </button>
                   {subEvents.length > 0 && (
                     <select
                       value={newTodoSubKey}
@@ -1209,28 +1238,52 @@ export const EventModal: React.FC<EventModalProps> = ({
                             }`}
                           />
 
-                          <select
-                            value={td.priority ?? 0}
-                            onChange={(e) => {
-                              const val = Number(e.target.value) as TodoPriority;
+                          <button
+                            type="button"
+                            onClick={() =>
                               setTodos((prev) =>
                                 sortDraftsByPriority(
                                   prev.map((item) =>
                                     item.clientKey === td.clientKey
-                                      ? {...item, priority: val}
+                                      ? {...item, is_starred: !item.is_starred}
                                       : item
                                   )
                                 )
-                              );
-                            }}
-                            className={`rounded-lg border px-2 py-1 text-[11px] font-medium outline-none ${prioMeta.className}`}
+                              )
+                            }
+                            className={`rounded-lg p-1.5 transition-colors ${
+                              td.is_starred
+                                ? 'text-amber-500 hover:bg-amber-50'
+                                : 'text-slate-300 hover:bg-slate-200/70 hover:text-amber-500'
+                            }`}
+                            title={td.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                            aria-label="Stern umschalten"
+                          >
+                            <Star
+                              className="h-3.5 w-3.5"
+                              fill={td.is_starred ? 'currentColor' : 'none'}
+                            />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTodos((prev) =>
+                                sortDraftsByPriority(
+                                  prev.map((item) =>
+                                    item.clientKey === td.clientKey
+                                      ? {...item, priority: nextTodoPriority(item.priority)}
+                                      : item
+                                  )
+                                )
+                              )
+                            }
+                            className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${prioMeta.className}`}
+                            title="Priorität durch Klick wechseln (Niedrig → Mittel → Hoch)"
                             aria-label="Priorität ändern"
                           >
-                            <option value={0}>Normal</option>
-                            <option value={1}>Niedrig</option>
-                            <option value={2}>Mittel</option>
-                            <option value={3}>Hoch</option>
-                          </select>
+                            {prioMeta.shortLabel}
+                          </button>
 
                           {subEvents.length > 0 && (
                             <select

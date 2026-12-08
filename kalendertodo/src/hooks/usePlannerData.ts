@@ -65,6 +65,7 @@ function writeCancelledEventsFallback(next: CancelledEventsFallback) {
 
 interface TodoExtraFallback {
   priority?: TodoPriority;
+  is_starred?: boolean;
   subtasks?: TodoSubtask[];
 }
 
@@ -128,6 +129,7 @@ function isMissingSchemaError(err: unknown): boolean {
     (message.includes('column') &&
       (message.includes('priority') ||
         message.includes('subtasks') ||
+        message.includes('is_starred') ||
         message.includes('is_cancelled')))
   );
 }
@@ -140,8 +142,11 @@ function normalizeTodoRow(row: Record<string, unknown>, extras: Record<string, T
       ? row.priority
       : typeof extra?.priority === 'number'
         ? extra.priority
-        : 0;
-  const clampedPriority = ([0, 1, 2, 3].includes(rawPriority) ? rawPriority : 0) as TodoPriority;
+        : 1;
+  const clampedPriority = (rawPriority === 3 ? 3 : rawPriority === 2 ? 2 : 1) as TodoPriority;
+
+  const isStarred =
+    typeof row.is_starred === 'boolean' ? row.is_starred : Boolean(extra?.is_starred);
 
   const rawSubtasks = Array.isArray(row.subtasks)
     ? (row.subtasks as TodoSubtask[])
@@ -158,6 +163,7 @@ function normalizeTodoRow(row: Record<string, unknown>, extras: Record<string, T
     title: String(row.title || ''),
     sort_order: typeof row.sort_order === 'number' ? row.sort_order : 0,
     priority: clampedPriority,
+    is_starred: isStarred,
     subtasks: rawSubtasks.map((s) => ({
       id: String(s.id || crypto.randomUUID()),
       title: String(s.title || ''),
@@ -170,8 +176,8 @@ function normalizeTodoRow(row: Record<string, unknown>, extras: Record<string, T
 }
 
 function normalizeCustomListItemRow(row: Record<string, unknown>): CustomListItem {
-  const rawPriority = typeof row.priority === 'number' ? row.priority : 0;
-  const clampedPriority = ([0, 1, 2, 3].includes(rawPriority) ? rawPriority : 0) as TodoPriority;
+  const rawPriority = typeof row.priority === 'number' ? row.priority : 1;
+  const clampedPriority = (rawPriority === 3 ? 3 : rawPriority === 2 ? 2 : 1) as TodoPriority;
   const rawSubtasks = Array.isArray(row.subtasks) ? (row.subtasks as TodoSubtask[]) : [];
   return {
     id: String(row.id),
@@ -205,6 +211,7 @@ export interface EventTodoDraft {
   subEventKey: string | null; // matches SubEventDraft.tempKey or sub_event id
   due_date?: string | null;
   priority: TodoPriority;
+  is_starred?: boolean;
   subtasks: TodoSubtask[];
   recurrence_rule: RecurrenceRule | null;
 }
@@ -360,7 +367,9 @@ export function usePlannerData() {
       const todoRows = (todoRes.data || []) as Array<Record<string, unknown>>;
       const missingTodoColumns =
         todoRows.length > 0 &&
-        (typeof todoRows[0].priority === 'undefined' || !('subtasks' in todoRows[0]));
+        (typeof todoRows[0].priority === 'undefined' ||
+          !('is_starred' in todoRows[0]) ||
+          !('subtasks' in todoRows[0]));
 
       // Load custom lists safely in separate try/catch so missing tables never break calendar
       let customLists: CustomList[] = [];
@@ -670,7 +679,8 @@ export function usePlannerData() {
       }
       const resolvedSubId = td.subEventKey ? tempKeyToSubId.get(td.subEventKey) || null : null;
       const resolvedDueDate = payload.recurrence_rule ? (td.due_date ?? null) : null;
-      const priority = td.priority ?? 0;
+      const priority = (td.priority === 3 ? 3 : td.priority === 2 ? 2 : 1) as TodoPriority;
+      const isStarred = Boolean(td.is_starred);
       const subtasks = td.subtasks ?? [];
 
       if (td.id) {
@@ -682,6 +692,7 @@ export function usePlannerData() {
             due_date: resolvedDueDate,
             sort_order: i,
             priority,
+            is_starred: isStarred,
             subtasks,
             recurrence_rule: td.recurrence_rule,
           })
@@ -690,7 +701,7 @@ export function usePlannerData() {
 
         if (error && isMissingSchemaError(error)) {
           setSchemaNeedsMigration(true);
-          writeTodoExtrasFallback(td.id, {priority, subtasks});
+          writeTodoExtrasFallback(td.id, {priority, is_starred: isStarred, subtasks});
           const {error: retryErr} = await supabase
             .from('todos')
             .update({
@@ -718,6 +729,7 @@ export function usePlannerData() {
             title: td.title.trim(),
             sort_order: i,
             priority,
+            is_starred: isStarred,
             subtasks,
             recurrence_rule: td.recurrence_rule,
           })
@@ -741,7 +753,7 @@ export function usePlannerData() {
             .single();
           if (retryErr) throw retryErr;
           const newId = retryInserted.id as string;
-          writeTodoExtrasFallback(newId, {priority, subtasks});
+          writeTodoExtrasFallback(newId, {priority, is_starred: isStarred, subtasks});
           savedTodoIds.push(newId);
         } else if (error) {
           throw error;
@@ -1161,10 +1173,12 @@ export function usePlannerData() {
     title: string,
     dueDate: string,
     recurrenceRule: RecurrenceRule | null = null,
-    priority: TodoPriority = 0,
-    subtasks: TodoSubtask[] = []
+    priority: TodoPriority = 1,
+    subtasks: TodoSubtask[] = [],
+    isStarred = false
   ) => {
     if (!supabase || !user || !title.trim()) return;
+    const normPriority = (priority === 3 ? 3 : priority === 2 ? 2 : 1) as TodoPriority;
     const sortOrder = data.todos.filter((t) => t.event_id === null).length;
     const {error} = await supabase.from('todos').insert({
       user_id: user.id,
@@ -1173,7 +1187,8 @@ export function usePlannerData() {
       due_date: dueDate,
       title: title.trim(),
       sort_order: sortOrder,
-      priority,
+      priority: normPriority,
+      is_starred: isStarred,
       subtasks,
       recurrence_rule: recurrenceRule,
     });
@@ -1193,7 +1208,11 @@ export function usePlannerData() {
         .select('id')
         .single();
       if (retryErr) throw retryErr;
-      writeTodoExtrasFallback(inserted.id as string, {priority, subtasks});
+      writeTodoExtrasFallback(inserted.id as string, {
+        priority: normPriority,
+        is_starred: isStarred,
+        subtasks,
+      });
     } else if (error) {
       throw error;
     }
@@ -1204,10 +1223,12 @@ export function usePlannerData() {
     eventId: string,
     subEventId: string | null,
     title: string,
-    priority: TodoPriority = 0,
-    subtasks: TodoSubtask[] = []
+    priority: TodoPriority = 1,
+    subtasks: TodoSubtask[] = [],
+    isStarred = false
   ) => {
     if (!supabase || !user || !title.trim()) return;
+    const normPriority = (priority === 3 ? 3 : priority === 2 ? 2 : 1) as TodoPriority;
     const nextOrder = data.todos.filter((t) => t.event_id === eventId).length;
     const {error} = await supabase.from('todos').insert({
       user_id: user.id,
@@ -1216,7 +1237,8 @@ export function usePlannerData() {
       due_date: null,
       title: title.trim(),
       sort_order: nextOrder,
-      priority,
+      priority: normPriority,
+      is_starred: isStarred,
       subtasks,
       recurrence_rule: null,
     });
@@ -1236,7 +1258,11 @@ export function usePlannerData() {
         .select('id')
         .single();
       if (retryErr) throw retryErr;
-      writeTodoExtrasFallback(inserted.id as string, {priority, subtasks});
+      writeTodoExtrasFallback(inserted.id as string, {
+        priority: normPriority,
+        is_starred: isStarred,
+        subtasks,
+      });
     } else if (error) {
       throw error;
     }
@@ -1245,7 +1271,12 @@ export function usePlannerData() {
 
   const updateTodoFields = async (
     todoId: string,
-    patch: {title?: string; priority?: TodoPriority; subtasks?: TodoSubtask[]}
+    patch: {
+      title?: string;
+      priority?: TodoPriority;
+      subtasks?: TodoSubtask[];
+      is_starred?: boolean;
+    }
   ) => {
     if (!supabase || !user) return;
     setData((prev) => ({
@@ -1255,6 +1286,7 @@ export function usePlannerData() {
     const dbPatch: Record<string, unknown> = {};
     if (typeof patch.title === 'string') dbPatch.title = patch.title.trim();
     if (typeof patch.priority === 'number') dbPatch.priority = patch.priority;
+    if (typeof patch.is_starred === 'boolean') dbPatch.is_starred = patch.is_starred;
     if (Array.isArray(patch.subtasks)) dbPatch.subtasks = patch.subtasks;
 
     const {error} = await supabase
@@ -1267,6 +1299,7 @@ export function usePlannerData() {
       setSchemaNeedsMigration(true);
       writeTodoExtrasFallback(todoId, {
         priority: patch.priority,
+        is_starred: patch.is_starred,
         subtasks: patch.subtasks,
       });
       if (typeof patch.title === 'string') {
@@ -1498,10 +1531,11 @@ export function usePlannerData() {
   const createCustomListItem = async (
     listId: string,
     title: string,
-    priority: TodoPriority = 0,
+    priority: TodoPriority = 1,
     subtasks: TodoSubtask[] = []
   ) => {
     if (!supabase || !user || !title.trim()) return;
+    const normPriority = (priority === 3 ? 3 : priority === 2 ? 2 : 1) as TodoPriority;
     const nextOrder = data.customListItems.filter((it) => it.list_id === listId).length;
     const {data: inserted, error} = await supabase
       .from('custom_list_items')
@@ -1510,7 +1544,7 @@ export function usePlannerData() {
         list_id: listId,
         title: title.trim(),
         is_done: false,
-        priority,
+        priority: normPriority,
         subtasks,
         sort_order: nextOrder,
       })
@@ -1525,7 +1559,7 @@ export function usePlannerData() {
         list_id: listId,
         title: title.trim(),
         is_done: false,
-        priority,
+        priority: normPriority,
         subtasks,
         sort_order: nextOrder,
         created_at: new Date().toISOString(),
