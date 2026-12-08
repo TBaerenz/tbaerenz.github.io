@@ -149,19 +149,19 @@ export function computeEventTheme(hex: string): EventColorTheme {
 }
 
 /**
- * Validates external attachment links so javascript:/data:/vbscript: URLs are never rendered.
+ * Accepts any non-empty textual link input without enforcing https:// or www.
  */
 export function sanitizeExternalUrl(raw: string): string | null {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.toString();
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return trimmed ? trimmed : null;
 }
+
+/**
+ * Formats a stored textual link for opening in a new browser tab.
+ */
+export function toOpenableLinkHref(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`;
+}
+

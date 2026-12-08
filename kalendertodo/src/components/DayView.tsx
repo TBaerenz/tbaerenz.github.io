@@ -56,6 +56,7 @@ import {
   nextTodoPriority,
   normalizeTodoPriority,
 } from '../utils/recurrence';
+import {ClockTimePicker} from './ClockTimePicker';
 import {ColorWheel} from './ColorWheel';
 
 interface DayViewProps {
@@ -84,6 +85,10 @@ interface DayViewProps {
     title: string,
     startTime?: string,
     endTime?: string
+  ) => Promise<void>;
+  onUpdateSubEvent?: (
+    subEventId: string,
+    patch: {title?: string; start_time?: string | null; end_time?: string | null}
   ) => Promise<void>;
   onMoveOrResize: (
     event: CalendarEvent,
@@ -178,6 +183,7 @@ export const DayView: React.FC<DayViewProps> = ({
   onOpenEventRecurrence,
   onRequestDeleteEvent,
   onCreateSubEvent,
+  onUpdateSubEvent,
   onMoveOrResize,
   onToggleTodo,
   onQuickAddLooseTodo,
@@ -255,6 +261,13 @@ export const DayView: React.FC<DayViewProps> = ({
   const [editingEndVal, setEditingEndVal] = useState('');
   const [editingCatOccKey, setEditingCatOccKey] = useState<string | null>(null);
   const [showInlineColorWheel, setShowInlineColorWheel] = useState(false);
+
+  // Inline To-Do & Sub-Event rename / edit state
+  const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
+  const [editingTodoTitle, setEditingTodoTitle] = useState('');
+  const [editingSubEventId, setEditingSubEventId] = useState<string | null>(null);
+  const [editingSubEventTitle, setEditingSubEventTitle] = useState('');
+  const [editingSubEventTimeId, setEditingSubEventTimeId] = useState<string | null>(null);
 
   const [recentlyMovedTodoId, setRecentlyMovedTodoId] = useState<string | null>(null);
   const recentMoveTimerRef = useRef<number | null>(null);
@@ -352,13 +365,91 @@ export const DayView: React.FC<DayViewProps> = ({
     }
   }, [selectedDate, hourHeight, focusedOccurrenceKey, dayOccurrences]);
 
-  // Close all inline popovers & mobile overlay on click-outside / Escape
+  const inlineNewTodoRef = useRef(inlineNewTodo);
+  inlineNewTodoRef.current = inlineNewTodo;
+  const inlineNewSubRef = useRef(inlineNewSub);
+  inlineNewSubRef.current = inlineNewSub;
+  const editingTimeRef = useRef({
+    occKey: editingTimeOccKey,
+    startVal: editingStartVal,
+    endVal: editingEndVal,
+  });
+  editingTimeRef.current = {
+    occKey: editingTimeOccKey,
+    startVal: editingStartVal,
+    endVal: editingEndVal,
+  };
+  const looseSavingRef = useRef(false);
+  const mobileQuickSavingRef = useRef(false);
+
+  const flushInlineDrafts = useCallback(() => {
+    const todoDraft = inlineNewTodoRef.current;
+    if (todoDraft) {
+      inlineNewTodoRef.current = null;
+      setInlineNewTodo(null);
+      const occ = dayOccurrences.find((o) => o.occurrenceKey === todoDraft.occurrenceKey);
+      if (occ && todoDraft.title.trim()) {
+        void onCreateEventTodo(
+          occ.event.id,
+          todoDraft.subEventId || null,
+          todoDraft.title.trim()
+        );
+      }
+    }
+
+    const subDraft = inlineNewSubRef.current;
+    if (subDraft) {
+      inlineNewSubRef.current = null;
+      setInlineNewSub(null);
+      const occ = dayOccurrences.find((o) => o.occurrenceKey === subDraft.occurrenceKey);
+      const hasAnyInput = Boolean(
+        subDraft.title.trim() || subDraft.startTime.trim() || subDraft.endTime.trim()
+      );
+      if (occ && hasAnyInput) {
+        void onCreateSubEvent(
+          occ.event.id,
+          subDraft.title.trim() || 'Untertermin',
+          subDraft.startTime || undefined,
+          subDraft.endTime || undefined
+        );
+      }
+    }
+
+    const timeDraft = editingTimeRef.current;
+    if (timeDraft.occKey) {
+      const occ = dayOccurrences.find((o) => o.occurrenceKey === timeDraft.occKey);
+      setEditingTimeOccKey(null);
+      if (
+        occ &&
+        timeDraft.startVal &&
+        timeDraft.endVal &&
+        timeDraft.endVal > timeDraft.startVal
+      ) {
+        const oldStartStr = minutesToTimeStr(occ.startMinutes);
+        const oldEndStr =
+          minutesToTimeStr(occ.endMinutes) === '24:00'
+            ? '23:59'
+            : minutesToTimeStr(occ.endMinutes);
+        if (timeDraft.startVal !== oldStartStr || timeDraft.endVal !== oldEndStr) {
+          onMoveOrResize(
+            occ.event,
+            occ.originalDate,
+            dateAndTimeToIso(occ.displayDate, timeDraft.startVal),
+            dateAndTimeToIso(occ.displayDate, timeDraft.endVal)
+          );
+        }
+      }
+    }
+  }, [dayOccurrences, onCreateEventTodo, onCreateSubEvent, onMoveOrResize]);
+
+  // Close all inline popovers & mobile overlay on click-outside / Escape (auto-saving non-empty drafts)
   useEffect(() => {
     const hasOpen = Boolean(
       inlineNewTodo ||
         inlineNewSub ||
         editingTimeOccKey ||
         editingCatOccKey ||
+        editingSubEventTimeId ||
         assignPopoverTodoId ||
         mobileOverlayOccKey
     );
@@ -369,25 +460,30 @@ export const DayView: React.FC<DayViewProps> = ({
       if (!target) return;
       if (
         target.closest('[data-day-popover="true"]') ||
-        target.closest('[data-day-popover-trigger="true"]')
+        target.closest('[data-day-popover-trigger="true"]') ||
+        target.closest('[data-clock-popover="true"]')
       ) {
         return;
       }
-      setInlineNewTodo(null);
-      setInlineNewSub(null);
-      setEditingTimeOccKey(null);
+      flushInlineDrafts();
       setEditingCatOccKey(null);
+      setEditingSubEventTimeId(null);
       setShowInlineColorWheel(false);
       setAssignPopoverTodoId(null);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        inlineNewTodoRef.current = null;
+        inlineNewSubRef.current = null;
         setInlineNewTodo(null);
         setInlineNewSub(null);
         setEditingTitleOccKey(null);
         setEditingTimeOccKey(null);
         setEditingCatOccKey(null);
+        setEditingSubEventId(null);
+        setEditingSubEventTimeId(null);
+        setEditingTodoId(null);
         setShowInlineColorWheel(false);
         setAssignPopoverTodoId(null);
         setMobileOverlayOccKey(null);
@@ -405,8 +501,10 @@ export const DayView: React.FC<DayViewProps> = ({
     inlineNewSub,
     editingTimeOccKey,
     editingCatOccKey,
+    editingSubEventTimeId,
     assignPopoverTodoId,
     mobileOverlayOccKey,
+    flushInlineDrafts,
   ]);
 
   const orderedRightOccurrences = useMemo(
@@ -969,8 +1067,8 @@ export const DayView: React.FC<DayViewProps> = ({
             e.preventDefault();
             const val = (subtaskInputs[todo.id] || '').trim();
             if (!val) return;
-            await onAddTodoSubtask(todo.id, val);
             setSubtaskInputs((prev) => ({...prev, [todo.id]: ''}));
+            await onAddTodoSubtask(todo.id, val);
           }}
         >
           <input
@@ -979,15 +1077,15 @@ export const DayView: React.FC<DayViewProps> = ({
             onChange={(e) =>
               setSubtaskInputs((prev) => ({...prev, [todo.id]: e.target.value}))
             }
-            placeholder="Unteraufgabe hinzufügen..."
+            onBlur={async () => {
+              const val = (subtaskInputs[todo.id] || '').trim();
+              if (!val) return;
+              setSubtaskInputs((prev) => ({...prev, [todo.id]: ''}));
+              await onAddTodoSubtask(todo.id, val);
+            }}
+            placeholder="Unteraufgabe hinzufügen (Enter / Verlassen speichert)..."
             className="min-w-0 flex-1 rounded-lg border border-current/20 bg-white/90 px-2 py-1 text-[11px] text-slate-900 outline-none focus:border-blue-500"
           />
-          <button
-            type="submit"
-            className="rounded-lg border border-current/20 bg-white/90 px-2 py-1 text-[11px] font-semibold text-slate-800 hover:bg-white"
-          >
-            +
-          </button>
         </form>
       </div>
     );
@@ -1085,25 +1183,35 @@ export const DayView: React.FC<DayViewProps> = ({
             className="flex w-full max-w-sm items-center gap-1.5 sm:w-auto"
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!looseInput.trim()) return;
-              await onQuickAddLooseTodo(looseInput.trim(), selectedDate);
+              const val = looseInput.trim();
+              if (!val || looseSavingRef.current) return;
+              looseSavingRef.current = true;
               setLooseInput('');
+              try {
+                await onQuickAddLooseTodo(val, selectedDate);
+              } finally {
+                looseSavingRef.current = false;
+              }
             }}
           >
             <input
               type="text"
               value={looseInput}
               onChange={(e) => setLooseInput(e.target.value)}
+              onBlur={async () => {
+                const val = looseInput.trim();
+                if (!val || looseSavingRef.current) return;
+                looseSavingRef.current = true;
+                setLooseInput('');
+                try {
+                  await onQuickAddLooseTodo(val, selectedDate);
+                } finally {
+                  looseSavingRef.current = false;
+                }
+              }}
               placeholder="Loses To-Do hinzufügen..."
               className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
             />
-            <button
-              type="submit"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800"
-              aria-label="Hinzufügen"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
           </form>
         </div>
 
@@ -1153,21 +1261,55 @@ export const DayView: React.FC<DayViewProps> = ({
                         {done && <Check className="h-3 w-3" />}
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => toggleTodoExpand(todo.id)}
-                        className="flex min-w-0 items-center gap-1.5 text-left"
-                        title="Klicken für Unteraufgaben"
-                      >
-                        <span className={done ? 'text-slate-400 line-through' : 'text-slate-800'}>
-                          {todo.title}
-                        </span>
-                        {subtasks.length > 0 && (
-                          <span className="font-mono-tabular text-[10px] text-slate-500">
-                            · {doneSub} von {subtasks.length} abgeschlossen
+                      {editingTodoId === todo.id ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingTodoTitle}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setEditingTodoTitle(e.target.value)}
+                          onBlur={async () => {
+                            const clean = editingTodoTitle.trim();
+                            setEditingTodoId(null);
+                            if (clean && clean !== todo.title) {
+                              await onUpdateTodoFields(todo.id, {title: clean});
+                            }
+                          }}
+                          onKeyDown={async (e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const clean = editingTodoTitle.trim();
+                              setEditingTodoId(null);
+                              if (clean && clean !== todo.title) {
+                                await onUpdateTodoFields(todo.id, {title: clean});
+                              }
+                            } else if (e.key === 'Escape') {
+                              setEditingTodoId(null);
+                            }
+                          }}
+                          className="min-w-[110px] rounded border border-blue-400 bg-white px-1.5 py-0.5 text-xs text-slate-900 outline-none"
+                        />
+                      ) : (
+                        <div
+                          onClick={() => toggleTodoExpand(todo.id)}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setEditingTodoId(todo.id);
+                            setEditingTodoTitle(todo.title);
+                          }}
+                          className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left"
+                          title="Klicken: Unteraufgaben · Doppelklick: Umbenennen"
+                        >
+                          <span className={done ? 'text-slate-400 line-through' : 'text-slate-800'}>
+                            {todo.title}
                           </span>
-                        )}
-                      </button>
+                          {subtasks.length > 0 && (
+                            <span className="font-mono-tabular text-[10px] text-slate-500">
+                              · {doneSub} von {subtasks.length} abgeschlossen
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       <button
                         type="button"
@@ -1284,18 +1426,19 @@ export const DayView: React.FC<DayViewProps> = ({
               if ((e.target as HTMLElement).closest('[data-day-event="true"]')) return;
               if ((e.target as HTMLElement).closest('[data-day-ruler="true"]')) return;
               if ((e.target as HTMLElement).closest('[data-day-popover="true"]')) return;
+              if ((e.target as HTMLElement).closest('[data-clock-popover="true"]')) return;
 
               if (
                 inlineNewTodo ||
                 inlineNewSub ||
                 editingTimeOccKey ||
                 editingCatOccKey ||
+                editingSubEventTimeId ||
                 assignPopoverTodoId
               ) {
-                setInlineNewTodo(null);
-                setInlineNewSub(null);
-                setEditingTimeOccKey(null);
+                flushInlineDrafts();
                 setEditingCatOccKey(null);
+                setEditingSubEventTimeId(null);
                 setShowInlineColorWheel(false);
                 setAssignPopoverTodoId(null);
                 return;
@@ -1499,14 +1642,20 @@ export const DayView: React.FC<DayViewProps> = ({
                       onClick={(e) => e.stopPropagation()}
                       onSubmit={async (e) => {
                         e.preventDefault();
-                        if (!inlineNewSub.title.trim()) return;
+                        const hasAny = Boolean(
+                          inlineNewSub.title.trim() ||
+                            inlineNewSub.startTime.trim() ||
+                            inlineNewSub.endTime.trim()
+                        );
+                        if (!hasAny) return;
+                        inlineNewSubRef.current = null;
+                        setInlineNewSub(null);
                         await onCreateSubEvent(
                           occ.event.id,
-                          inlineNewSub.title.trim(),
+                          inlineNewSub.title.trim() || 'Untertermin',
                           inlineNewSub.startTime || undefined,
                           inlineNewSub.endTime || undefined
                         );
-                        setInlineNewSub(null);
                       }}
                       className={
                         inlineInsideCard
@@ -1528,43 +1677,41 @@ export const DayView: React.FC<DayViewProps> = ({
                           className="min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 outline-none focus:border-blue-500"
                         />
                         <button
-                          type="submit"
-                          disabled={!inlineNewSub.title.trim()}
-                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
-                          title="Untertermin anlegen"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                        </button>
-                        <button
                           type="button"
-                          onClick={() => setInlineNewSub(null)}
+                          onClick={() => {
+                            inlineNewSubRef.current = null;
+                            setInlineNewSub(null);
+                          }}
                           className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                          title="Verwerfen"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
                       </div>
                       <div className="grid grid-cols-2 gap-1.5">
-                        <input
-                          type="time"
+                        <ClockTimePicker
+                          compact
+                          allowEmpty
                           value={inlineNewSub.startTime}
-                          onChange={(e) =>
+                          onChange={(val) =>
                             setInlineNewSub((prev) =>
-                              prev ? {...prev, startTime: e.target.value} : prev
+                              prev ? {...prev, startTime: val} : prev
                             )
                           }
-                          className="font-mono-tabular rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] outline-none"
-                          aria-label="Startzeit Untertermin"
+                          ariaLabel="Startzeit Untertermin"
+                          className="w-full"
                         />
-                        <input
-                          type="time"
+                        <ClockTimePicker
+                          compact
+                          allowEmpty
                           value={inlineNewSub.endTime}
-                          onChange={(e) =>
+                          onChange={(val) =>
                             setInlineNewSub((prev) =>
-                              prev ? {...prev, endTime: e.target.value} : prev
+                              prev ? {...prev, endTime: val} : prev
                             )
                           }
-                          className="font-mono-tabular rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] outline-none"
-                          aria-label="Endzeit Untertermin"
+                          ariaLabel="Endzeit Untertermin"
+                          className="w-full"
                         />
                       </div>
                     </form>
@@ -1985,18 +2132,120 @@ export const DayView: React.FC<DayViewProps> = ({
                                     selectedDate
                                   );
                                 }}
-                                className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 text-xs transition-all ${
+                                className={`flex flex-col gap-1 rounded-md px-2 py-1 text-xs transition-all ${
                                   isSubDrop ? 'ring-2 ring-white bg-black/25' : ''
                                 }`}
                                 style={{backgroundColor: theme.subEventBg}}
                               >
-                                <span className="truncate font-medium">{se.title}</span>
-                                {(se.start_time || se.end_time) && (
-                                  <span className="font-mono-tabular shrink-0 text-[10px] opacity-85">
-                                    {se.start_time || ''}
-                                    {se.start_time && se.end_time ? '–' : ''}
-                                    {se.end_time || ''}
-                                  </span>
+                                <div className="flex items-center justify-between gap-2">
+                                  {editingSubEventId === se.id ? (
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      value={editingSubEventTitle}
+                                      onClick={(e) => e.stopPropagation()}
+                                      onChange={(e) => setEditingSubEventTitle(e.target.value)}
+                                      onBlur={async () => {
+                                        const clean = editingSubEventTitle.trim();
+                                        setEditingSubEventId(null);
+                                        if (clean && clean !== se.title && onUpdateSubEvent) {
+                                          await onUpdateSubEvent(se.id, {title: clean});
+                                        }
+                                      }}
+                                      onKeyDown={async (e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          const clean = editingSubEventTitle.trim();
+                                          setEditingSubEventId(null);
+                                          if (clean && clean !== se.title && onUpdateSubEvent) {
+                                            await onUpdateSubEvent(se.id, {title: clean});
+                                          }
+                                        } else if (e.key === 'Escape') {
+                                          setEditingSubEventId(null);
+                                        }
+                                      }}
+                                      className="min-w-0 flex-1 rounded border border-blue-400 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 outline-none"
+                                    />
+                                  ) : (
+                                    <span
+                                      onDoubleClick={(e) => {
+                                        if (!onUpdateSubEvent) return;
+                                        e.stopPropagation();
+                                        setEditingSubEventId(se.id);
+                                        setEditingSubEventTitle(se.title);
+                                      }}
+                                      className="truncate font-medium cursor-text"
+                                      title="Doppelklick: Untertermin umbenennen"
+                                    >
+                                      {se.title}
+                                    </span>
+                                  )}
+
+                                  {se.start_time || se.end_time ? (
+                                    <span
+                                      data-day-popover-trigger="true"
+                                      onDoubleClick={(e) => {
+                                        if (!onUpdateSubEvent) return;
+                                        e.stopPropagation();
+                                        setEditingSubEventTimeId((prev) =>
+                                          prev === se.id ? null : se.id
+                                        );
+                                      }}
+                                      className="font-mono-tabular shrink-0 cursor-pointer rounded px-1 text-[10px] opacity-85 hover:bg-black/10"
+                                      title="Doppelklick: Uhrzeit ändern"
+                                    >
+                                      {se.start_time || ''}
+                                      {se.start_time && se.end_time ? '–' : ''}
+                                      {se.end_time || ''}
+                                    </span>
+                                  ) : (
+                                    onUpdateSubEvent && (
+                                      <button
+                                        type="button"
+                                        data-day-popover-trigger="true"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setEditingSubEventTimeId((prev) =>
+                                            prev === se.id ? null : se.id
+                                          );
+                                        }}
+                                        className="shrink-0 rounded px-1 text-[10px] opacity-0 transition-opacity hover:bg-black/10 group-hover:opacity-75"
+                                        title="Uhrzeit für Untertermin festlegen"
+                                      >
+                                        + Zeit
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+
+                                {editingSubEventTimeId === se.id && onUpdateSubEvent && (
+                                  <div
+                                    data-day-popover="true"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="flex items-center gap-1 rounded-md bg-white/95 p-1 text-slate-900 shadow-xs"
+                                  >
+                                    <ClockTimePicker
+                                      compact
+                                      allowEmpty
+                                      value={se.start_time || ''}
+                                      onChange={(val) =>
+                                        void onUpdateSubEvent(se.id, {start_time: val || null})
+                                      }
+                                      ariaLabel="Startzeit Untertermin"
+                                      className="flex-1"
+                                    />
+                                    <span className="text-slate-400">–</span>
+                                    <ClockTimePicker
+                                      compact
+                                      allowEmpty
+                                      value={se.end_time || ''}
+                                      onChange={(val) =>
+                                        void onUpdateSubEvent(se.id, {end_time: val || null})
+                                      }
+                                      ariaLabel="Endzeit Untertermin"
+                                      className="flex-1"
+                                    />
+                                  </div>
                                 )}
                               </div>
                             );
@@ -2017,42 +2266,55 @@ export const DayView: React.FC<DayViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Inline Time Editor (stayed cleanly inside card width, no horizontal shift) */}
+                    {/* Inline Time Editor (stayed cleanly inside card width, auto-saves on change/close) */}
                     {isEditingTime && (
-                      <form
+                      <div
                         data-day-popover="true"
                         onClick={(e) => e.stopPropagation()}
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          commitTimeEdit();
-                        }}
                         className="absolute left-0 top-full z-50 mt-1 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-900 shadow-xl"
                       >
-                        <input
-                          type="time"
-                          step={60}
-                          autoFocus
+                        <ClockTimePicker
+                          compact
                           value={editingStartVal}
-                          onChange={(e) => setEditingStartVal(e.target.value)}
-                          className="font-mono-tabular rounded-lg border border-slate-200 px-2 py-1 text-xs outline-none focus:border-blue-500"
-                          aria-label="Startzeit"
+                          onChange={(nextStart) => {
+                            setEditingStartVal(nextStart);
+                            if (nextStart && editingEndVal && editingEndVal > nextStart) {
+                              onMoveOrResize(
+                                occ.event,
+                                occ.originalDate,
+                                dateAndTimeToIso(occ.displayDate, nextStart),
+                                dateAndTimeToIso(occ.displayDate, editingEndVal)
+                              );
+                            }
+                          }}
+                          ariaLabel="Startzeit"
                         />
                         <span className="text-slate-400">–</span>
-                        <input
-                          type="time"
-                          step={60}
+                        <ClockTimePicker
+                          compact
                           value={editingEndVal}
-                          onChange={(e) => setEditingEndVal(e.target.value)}
-                          className="font-mono-tabular rounded-lg border border-slate-200 px-2 py-1 text-xs outline-none focus:border-blue-500"
-                          aria-label="Endzeit"
+                          onChange={(nextEnd) => {
+                            setEditingEndVal(nextEnd);
+                            if (editingStartVal && nextEnd && nextEnd > editingStartVal) {
+                              onMoveOrResize(
+                                occ.event,
+                                occ.originalDate,
+                                dateAndTimeToIso(occ.displayDate, editingStartVal),
+                                dateAndTimeToIso(occ.displayDate, nextEnd)
+                              );
+                            }
+                          }}
+                          ariaLabel="Endzeit"
                         />
                         <button
-                          type="submit"
-                          className="rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800"
+                          type="button"
+                          onClick={() => commitTimeEdit()}
+                          className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                          aria-label="Schließen"
                         >
-                          <Check className="h-3.5 w-3.5" />
+                          <X className="h-3.5 w-3.5" />
                         </button>
-                      </form>
+                      </div>
                     )}
 
                     {/* Inline Category & Color Picker (contained within card left/right bounds) */}
@@ -2443,43 +2705,78 @@ export const DayView: React.FC<DayViewProps> = ({
                           {done && <Check className="h-3 w-3" />}
                         </button>
 
-                        {/* Clicking card body expands/collapses subtasks */}
-                        <button
-                          type="button"
-                          onClick={() => toggleTodoExpand(todo.id)}
-                          className="min-w-0 flex-1 text-left"
-                          title="Klicken zum Auf- oder Zuklappen der Unteraufgaben"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`text-xs font-medium leading-snug ${
-                                done ? 'line-through opacity-55' : ''
-                              }`}
-                            >
-                              {todo.title}
-                            </span>
-                            {isExpanded ? (
-                              <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-45" />
-                            )}
+                        {/* Clicking card body expands/collapses subtasks; double-clicking title renames */}
+                        {editingTodoId === todo.id ? (
+                          <div className="min-w-0 flex-1" onClick={(e) => e.stopPropagation()}>
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingTodoTitle}
+                              onChange={(e) => setEditingTodoTitle(e.target.value)}
+                              onBlur={async () => {
+                                const clean = editingTodoTitle.trim();
+                                setEditingTodoId(null);
+                                if (clean && clean !== todo.title) {
+                                  await onUpdateTodoFields(todo.id, {title: clean});
+                                }
+                              }}
+                              onKeyDown={async (e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  const clean = editingTodoTitle.trim();
+                                  setEditingTodoId(null);
+                                  if (clean && clean !== todo.title) {
+                                    await onUpdateTodoFields(todo.id, {title: clean});
+                                  }
+                                } else if (e.key === 'Escape') {
+                                  setEditingTodoId(null);
+                                }
+                              }}
+                              className="w-full rounded border border-blue-400 bg-white px-2 py-0.5 text-xs font-medium text-slate-900 outline-none"
+                            />
                           </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] opacity-80">
-                            <span className="truncate">{occ.title}</span>
-                            {subTitle && <span className="truncate">· {subTitle}</span>}
-                            {prioMeta.shortLabel && (
-                              <span className="font-semibold">
-                                · Prio: {prioMeta.shortLabel}
+                        ) : (
+                          <div
+                            onClick={() => toggleTodoExpand(todo.id)}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              setEditingTodoId(todo.id);
+                              setEditingTodoTitle(todo.title);
+                            }}
+                            className="min-w-0 flex-1 cursor-pointer text-left"
+                            title="Klicken: Unteraufgaben · Doppelklick: Umbenennen"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`text-xs font-medium leading-snug ${
+                                  done ? 'line-through opacity-55' : ''
+                                }`}
+                              >
+                                {todo.title}
                               </span>
-                            )}
-                            {subtasks.length > 0 && (
-                              <span className="font-mono-tabular inline-flex items-center gap-0.5 font-semibold">
-                                · <ListChecks className="inline h-3 w-3" /> {doneSubCount} von{' '}
-                                {subtasks.length} abgeschlossen
-                              </span>
-                            )}
+                              {isExpanded ? (
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-45" />
+                              )}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] opacity-80">
+                              <span className="truncate">{occ.title}</span>
+                              {subTitle && <span className="truncate">· {subTitle}</span>}
+                              {prioMeta.shortLabel && (
+                                <span className="font-semibold">
+                                  · Prio: {prioMeta.shortLabel}
+                                </span>
+                              )}
+                              {subtasks.length > 0 && (
+                                <span className="font-mono-tabular inline-flex items-center gap-0.5 font-semibold">
+                                  · <ListChecks className="inline h-3 w-3" /> {doneSubCount} von{' '}
+                                  {subtasks.length} abgeschlossen
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        </button>
+                        )}
                       </div>
 
                       <div className="flex shrink-0 items-center gap-0.5">
@@ -2607,13 +2904,12 @@ export const DayView: React.FC<DayViewProps> = ({
                               data-day-popover="true"
                               onSubmit={async (e) => {
                                 e.preventDefault();
-                                if (!inlineNewTodo.title.trim()) return;
-                                await onCreateEventTodo(
-                                  occ.event.id,
-                                  inlineNewTodo.subEventId || null,
-                                  inlineNewTodo.title.trim()
-                                );
+                                const clean = inlineNewTodo.title.trim();
+                                if (!clean) return;
+                                const subId = inlineNewTodo.subEventId || null;
+                                inlineNewTodoRef.current = null;
                                 setInlineNewTodo(null);
+                                await onCreateEventTodo(occ.event.id, subId, clean);
                               }}
                               className="relative z-20 space-y-2 rounded-xl border-2 border-blue-500 bg-white p-3 shadow-sm"
                             >
@@ -2626,8 +2922,12 @@ export const DayView: React.FC<DayViewProps> = ({
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() => setInlineNewTodo(null)}
+                                  onClick={() => {
+                                    inlineNewTodoRef.current = null;
+                                    setInlineNewTodo(null);
+                                  }}
                                   className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                  title="Verwerfen"
                                 >
                                   <X className="h-3.5 w-3.5" />
                                 </button>
@@ -2642,17 +2942,9 @@ export const DayView: React.FC<DayViewProps> = ({
                                       prev ? {...prev, title: e.target.value} : prev
                                     )
                                   }
-                                  placeholder="Neues To-Do eingeben..."
+                                  placeholder="Neues To-Do eingeben (Enter oder wegklicken speichert)..."
                                   className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
                                 />
-                                <button
-                                  type="submit"
-                                  disabled={!inlineNewTodo.title.trim()}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
-                                >
-                                  <Plus className="h-3.5 w-3.5" />
-                                  <span>Anlegen</span>
-                                </button>
                               </div>
                               {occ.subEvents.length > 0 && (
                                 <div className="flex flex-wrap gap-1">
@@ -2903,28 +3195,61 @@ export const DayView: React.FC<DayViewProps> = ({
                         >
                           {done && <Check className="h-3.5 w-3.5" />}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleTodoExpand(todo.id)}
-                          className="min-w-0 flex-1 text-left"
-                        >
+                        {editingTodoId === todo.id ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingTodoTitle}
+                            onChange={(e) => setEditingTodoTitle(e.target.value)}
+                            onBlur={async () => {
+                              const clean = editingTodoTitle.trim();
+                              setEditingTodoId(null);
+                              if (clean && clean !== todo.title) {
+                                await onUpdateTodoFields(todo.id, {title: clean});
+                              }
+                            }}
+                            onKeyDown={async (e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const clean = editingTodoTitle.trim();
+                                setEditingTodoId(null);
+                                if (clean && clean !== todo.title) {
+                                  await onUpdateTodoFields(todo.id, {title: clean});
+                                }
+                              } else if (e.key === 'Escape') {
+                                setEditingTodoId(null);
+                              }
+                            }}
+                            className="min-w-0 flex-1 rounded border border-blue-400 bg-white px-2 py-0.5 text-sm font-medium text-slate-900 outline-none"
+                          />
+                        ) : (
                           <div
-                            className={`text-sm font-medium ${
-                              done ? 'line-through opacity-55' : ''
-                            }`}
+                            onClick={() => toggleTodoExpand(todo.id)}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              setEditingTodoId(todo.id);
+                              setEditingTodoTitle(todo.title);
+                            }}
+                            className="min-w-0 flex-1 cursor-pointer text-left"
                           >
-                            {todo.title}
+                            <div
+                              className={`text-sm font-medium ${
+                                done ? 'line-through opacity-55' : ''
+                              }`}
+                            >
+                              {todo.title}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] opacity-75">
+                              {sub && <span>Unterbereich: {sub.title}</span>}
+                              {prio.shortLabel && <span>· Prio: {prio.shortLabel}</span>}
+                              {subtasks.length > 0 && (
+                                <span className="font-mono-tabular font-semibold">
+                                  · {doneSub} von {subtasks.length} abgeschlossen
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] opacity-75">
-                            {sub && <span>Unterbereich: {sub.title}</span>}
-                            {prio.shortLabel && <span>· Prio: {prio.shortLabel}</span>}
-                            {subtasks.length > 0 && (
-                              <span className="font-mono-tabular font-semibold">
-                                · {doneSub} von {subtasks.length} abgeschlossen
-                              </span>
-                            )}
-                          </div>
-                        </button>
+                        )}
                       </div>
                       <div className="flex shrink-0 items-center gap-0.5">
                         <button
@@ -3070,53 +3395,60 @@ export const DayView: React.FC<DayViewProps> = ({
 
                       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                         {isMobileEditingTime ? (
-                          <form
-                            className="flex items-center gap-1"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              setEditingTimeOccKey(null);
-                              if (
-                                editingStartVal &&
-                                editingEndVal &&
-                                editingEndVal > editingStartVal
-                              ) {
-                                onMoveOrResize(
-                                  mobileOverlayOcc.event,
-                                  mobileOverlayOcc.originalDate,
-                                  dateAndTimeToIso(
-                                    mobileOverlayOcc.displayDate,
-                                    editingStartVal
-                                  ),
-                                  dateAndTimeToIso(
-                                    mobileOverlayOcc.displayDate,
-                                    editingEndVal
-                                  )
-                                );
-                              }
-                            }}
-                          >
-                            <input
-                              type="time"
-                              step={60}
+                          <div className="flex items-center gap-1">
+                            <ClockTimePicker
+                              compact
                               value={editingStartVal}
-                              onChange={(e) => setEditingStartVal(e.target.value)}
-                              className="font-mono-tabular rounded border border-slate-200 px-1.5 py-0.5 text-xs"
+                              onChange={(nextStart) => {
+                                setEditingStartVal(nextStart);
+                                if (nextStart && editingEndVal && editingEndVal > nextStart) {
+                                  onMoveOrResize(
+                                    mobileOverlayOcc.event,
+                                    mobileOverlayOcc.originalDate,
+                                    dateAndTimeToIso(
+                                      mobileOverlayOcc.displayDate,
+                                      nextStart
+                                    ),
+                                    dateAndTimeToIso(
+                                      mobileOverlayOcc.displayDate,
+                                      editingEndVal
+                                    )
+                                  );
+                                }
+                              }}
+                              ariaLabel="Startzeit"
                             />
                             <span>–</span>
-                            <input
-                              type="time"
-                              step={60}
+                            <ClockTimePicker
+                              compact
                               value={editingEndVal}
-                              onChange={(e) => setEditingEndVal(e.target.value)}
-                              className="font-mono-tabular rounded border border-slate-200 px-1.5 py-0.5 text-xs"
+                              onChange={(nextEnd) => {
+                                setEditingEndVal(nextEnd);
+                                if (editingStartVal && nextEnd && nextEnd > editingStartVal) {
+                                  onMoveOrResize(
+                                    mobileOverlayOcc.event,
+                                    mobileOverlayOcc.originalDate,
+                                    dateAndTimeToIso(
+                                      mobileOverlayOcc.displayDate,
+                                      editingStartVal
+                                    ),
+                                    dateAndTimeToIso(
+                                      mobileOverlayOcc.displayDate,
+                                      nextEnd
+                                    )
+                                  );
+                                }
+                              }}
+                              ariaLabel="Endzeit"
                             />
                             <button
-                              type="submit"
-                              className="rounded bg-slate-900 px-2 py-0.5 text-white"
+                              type="button"
+                              onClick={() => setEditingTimeOccKey(null)}
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100"
                             >
-                              <Check className="h-3 w-3" />
+                              <X className="h-3.5 w-3.5" />
                             </button>
-                          </form>
+                          </div>
                         ) : (
                           <span
                             onDoubleClick={() => {
@@ -3205,13 +3537,19 @@ export const DayView: React.FC<DayViewProps> = ({
                     className="mb-3 space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5"
                     onSubmit={async (e) => {
                       e.preventDefault();
-                      if (!mobileQuickTitle.trim()) return;
-                      await onCreateEventTodo(
-                        mobileOverlayOcc.event.id,
-                        mobileQuickSubId || null,
-                        mobileQuickTitle.trim()
-                      );
+                      const clean = mobileQuickTitle.trim();
+                      if (!clean || mobileQuickSavingRef.current) return;
+                      mobileQuickSavingRef.current = true;
                       setMobileQuickTitle('');
+                      try {
+                        await onCreateEventTodo(
+                          mobileOverlayOcc.event.id,
+                          mobileQuickSubId || null,
+                          clean
+                        );
+                      } finally {
+                        mobileQuickSavingRef.current = false;
+                      }
                     }}
                   >
                     <div className="flex gap-1.5">
@@ -3219,17 +3557,28 @@ export const DayView: React.FC<DayViewProps> = ({
                         type="text"
                         value={mobileQuickTitle}
                         onChange={(e) => setMobileQuickTitle(e.target.value)}
+                        onBlur={async (e) => {
+                          const form = e.currentTarget.closest('form');
+                          if (form && e.relatedTarget && form.contains(e.relatedTarget as Node)) {
+                            return;
+                          }
+                          const clean = mobileQuickTitle.trim();
+                          if (!clean || mobileQuickSavingRef.current) return;
+                          mobileQuickSavingRef.current = true;
+                          setMobileQuickTitle('');
+                          try {
+                            await onCreateEventTodo(
+                              mobileOverlayOcc.event.id,
+                              mobileQuickSubId || null,
+                              clean
+                            );
+                          } finally {
+                            mobileQuickSavingRef.current = false;
+                          }
+                        }}
                         placeholder="Neues To-Do hinzufügen..."
                         className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
                       />
-                      <button
-                        type="submit"
-                        disabled={!mobileQuickTitle.trim()}
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white disabled:opacity-40"
-                        aria-label="Hinzufügen"
-                      >
-                        <Plus className="h-4 w-4" />
-                      </button>
                     </div>
                     {mobileOverlayOcc.subEvents.length > 0 && (
                       <div className="flex flex-wrap gap-1">

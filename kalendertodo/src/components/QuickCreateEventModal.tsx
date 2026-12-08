@@ -4,6 +4,7 @@ import type {SaveEventPayload} from '../hooks/usePlannerData';
 import type {Category} from '../types/planner';
 import {computeEventTheme} from '../utils/color';
 import {dateAndTimeToIso} from '../utils/date';
+import {ClockTimePicker} from './ClockTimePicker';
 import {ColorWheel} from './ColorWheel';
 
 interface QuickCreateEventModalProps {
@@ -167,22 +168,20 @@ export const QuickCreateEventModal: React.FC<QuickCreateEventModalProps> = ({
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700">Start</label>
-              <input
-                type="time"
-                step={60}
+              <ClockTimePicker
                 value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
-                className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs outline-none focus:border-blue-500"
+                onChange={setStartTime}
+                ariaLabel="Startzeit"
+                className="mt-1 w-full rounded-xl"
               />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700">Ende</label>
-              <input
-                type="time"
-                step={60}
+              <ClockTimePicker
                 value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
-                className="font-mono-tabular mt-1 w-full rounded-xl border border-slate-200 px-2.5 py-2 text-xs outline-none focus:border-blue-500"
+                onChange={setEndTime}
+                ariaLabel="Endzeit"
+                className="mt-1 w-full rounded-xl"
               />
             </div>
           </div>

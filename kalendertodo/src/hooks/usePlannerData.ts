@@ -16,7 +16,7 @@ import type {
   TodoPriority,
   TodoSubtask,
 } from '../types/planner';
-import {sanitizeExternalUrl} from '../utils/color';
+import {sanitizeExternalUrl, toOpenableLinkHref} from '../utils/color';
 import {toLocalDateStr} from '../utils/date';
 
 const EMPTY_DATA: PlannerDataState = {
@@ -1154,7 +1154,7 @@ export function usePlannerData() {
     if (payload.type === 'link') {
       const safeUrl = sanitizeExternalUrl(payload.url || '');
       if (!safeUrl) {
-        throw new Error('Bitte eine gültige Web-URL (http:// oder https://) eingeben.');
+        throw new Error('Bitte einen Link oder Text eingeben.');
       }
       const {data: inserted, error} = await supabase
         .from('attachments')
@@ -1253,6 +1253,38 @@ export function usePlannerData() {
       ...prev,
       subEvents: [...prev.subEvents, inserted as SubEvent],
     }));
+  };
+
+  const updateSubEvent = async (
+    subEventId: string,
+    patch: {title?: string; start_time?: string | null; end_time?: string | null}
+  ) => {
+    if (!supabase || !user) return;
+    const dbPatch: Record<string, unknown> = {};
+    if (typeof patch.title === 'string') {
+      const clean = patch.title.trim();
+      if (clean) dbPatch.title = clean;
+    }
+    if ('start_time' in patch) dbPatch.start_time = patch.start_time?.trim() || null;
+    if ('end_time' in patch) dbPatch.end_time = patch.end_time?.trim() || null;
+    if (Object.keys(dbPatch).length === 0) return;
+
+    setData((prev) => ({
+      ...prev,
+      subEvents: prev.subEvents.map((se) =>
+        se.id === subEventId ? ({...se, ...dbPatch} as SubEvent) : se
+      ),
+    }));
+
+    const {error} = await supabase
+      .from('sub_events')
+      .update(dbPatch)
+      .eq('id', subEventId)
+      .eq('user_id', user.id);
+    if (error) {
+      await refreshAll({silent: true});
+      throw error;
+    }
   };
 
   const deleteEvent = async (
@@ -1911,10 +1943,10 @@ export function usePlannerData() {
 
   const openAttachment = async (attachment: AttachmentItem) => {
     if (attachment.type === 'link' && attachment.url) {
-      const safe = sanitizeExternalUrl(attachment.url);
-      if (safe) {
+      const href = toOpenableLinkHref(attachment.url);
+      if (href) {
         const a = document.createElement('a');
-        a.href = safe;
+        a.href = href;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
         a.click();
@@ -1955,6 +1987,7 @@ export function usePlannerData() {
     setEventCancelled,
     updateEventRecurrence,
     createSubEvent,
+    updateSubEvent,
     deleteEvent,
     setTodoCompleted,
     toggleTodoCompletion,

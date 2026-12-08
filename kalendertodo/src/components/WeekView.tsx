@@ -50,6 +50,7 @@ import {
   isTodoCompletedOnDate,
   nextTodoPriority,
 } from '../utils/recurrence';
+import {ClockTimePicker} from './ClockTimePicker';
 import {ColorWheel} from './ColorWheel';
 
 interface WeekViewProps {
@@ -101,8 +102,9 @@ interface WeekViewProps {
   ) => Promise<void>;
   onUpdateTodoFields?: (
     todoId: string,
-    patch: {is_starred?: boolean; priority?: TodoPriority}
+    patch: {title?: string; is_starred?: boolean; priority?: TodoPriority}
   ) => Promise<void>;
+  onOpenLooseTodoRecurrence?: (todo: TodoItem) => void;
   onOpenAttachment: (att: AttachmentItem) => void;
 }
 
@@ -183,6 +185,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   onCreateEventTodo,
   onReassignTodo,
   onUpdateTodoFields,
+  onOpenLooseTodoRecurrence,
   onOpenAttachment,
 }) => {
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
@@ -288,6 +291,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
   const [editingCatOccKey, setEditingCatOccKey] = useState<string | null>(null);
   const [showInlineColorWheel, setShowInlineColorWheel] = useState(false);
 
+  // Double-click To-Do rename state (loose & popout)
+  const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
+  const [editingTodoTitle, setEditingTodoTitle] = useState('');
+
   const [recentlyMovedTodoId, setRecentlyMovedTodoId] = useState<string | null>(null);
   const recentMoveTimerRef = useRef<number | null>(null);
   const markRecentlyMoved = useCallback((todoId: string) => {
@@ -356,7 +363,94 @@ export const WeekView: React.FC<WeekViewProps> = ({
     }
   }, [hourHeight]);
 
-  // Close all popovers on click outside or Escape
+  const quickAddRef = useRef(quickAdd);
+  quickAddRef.current = quickAdd;
+  const subQuickAddRef = useRef(subQuickAdd);
+  subQuickAddRef.current = subQuickAdd;
+  const openLooseDayRef = useRef(openLooseDay);
+  openLooseDayRef.current = openLooseDay;
+  const looseInputRef = useRef(looseInput);
+  looseInputRef.current = looseInput;
+  const looseSavingRef = useRef(false);
+  const editingTimeRef = useRef({
+    occKey: editingTimeOccKey,
+    startVal: editingStartVal,
+    endVal: editingEndVal,
+  });
+  editingTimeRef.current = {
+    occKey: editingTimeOccKey,
+    startVal: editingStartVal,
+    endVal: editingEndVal,
+  };
+
+  const flushWeekDrafts = useCallback(() => {
+    const qa = quickAddRef.current;
+    if (qa) {
+      quickAddRef.current = null;
+      setQuickAdd(null);
+      const occ = occurrences.find((o) => o.occurrenceKey === qa.occurrenceKey);
+      if (occ && qa.title.trim()) {
+        void onCreateEventTodo(occ.event.id, qa.subEventId || null, qa.title.trim());
+      }
+    }
+
+    const sqa = subQuickAddRef.current;
+    if (sqa) {
+      subQuickAddRef.current = null;
+      setSubQuickAdd(null);
+      const occ = occurrences.find((o) => o.occurrenceKey === sqa.occurrenceKey);
+      const hasAny = Boolean(
+        sqa.title.trim() || sqa.startTime.trim() || sqa.endTime.trim()
+      );
+      if (occ && hasAny) {
+        void onCreateSubEvent(
+          occ.event.id,
+          sqa.title.trim() || 'Untertermin',
+          sqa.startTime || undefined,
+          sqa.endTime || undefined
+        );
+      }
+    }
+
+    const looseDay = openLooseDayRef.current;
+    const looseText = looseInputRef.current.trim();
+    if (looseDay && looseText && !looseSavingRef.current) {
+      looseSavingRef.current = true;
+      looseInputRef.current = '';
+      setLooseInput('');
+      void Promise.resolve(onQuickAddLooseTodo(looseText, looseDay)).finally(() => {
+        looseSavingRef.current = false;
+      });
+    }
+
+    const timeDraft = editingTimeRef.current;
+    if (timeDraft.occKey) {
+      const occ = occurrences.find((o) => o.occurrenceKey === timeDraft.occKey);
+      setEditingTimeOccKey(null);
+      if (
+        occ &&
+        timeDraft.startVal &&
+        timeDraft.endVal &&
+        timeDraft.endVal > timeDraft.startVal
+      ) {
+        const oldStartStr = minutesToTimeStr(occ.startMinutes);
+        const oldEndStr =
+          minutesToTimeStr(occ.endMinutes) === '24:00'
+            ? '23:59'
+            : minutesToTimeStr(occ.endMinutes);
+        if (timeDraft.startVal !== oldStartStr || timeDraft.endVal !== oldEndStr) {
+          onMoveOrResize(
+            occ.event,
+            occ.originalDate,
+            dateAndTimeToIso(occ.displayDate, timeDraft.startVal),
+            dateAndTimeToIso(occ.displayDate, timeDraft.endVal)
+          );
+        }
+      }
+    }
+  }, [occurrences, onCreateEventTodo, onCreateSubEvent, onQuickAddLooseTodo, onMoveOrResize]);
+
+  // Close all popovers on click outside or Escape (auto-saving non-empty drafts)
   useEffect(() => {
     const hasOpenPopover = Boolean(
       popout ||
@@ -374,23 +468,24 @@ export const WeekView: React.FC<WeekViewProps> = ({
       if (!target) return;
       if (
         target.closest('[data-week-popover="true"]') ||
-        target.closest('[data-week-popover-trigger="true"]')
+        target.closest('[data-week-popover-trigger="true"]') ||
+        target.closest('[data-clock-popover="true"]')
       ) {
         return;
       }
+      flushWeekDrafts();
       setPopout(null);
       setPopoutShowDone(false);
-      setQuickAdd(null);
-      setSubQuickAdd(null);
       setOpenLooseDay(null);
       setAssignPickerTodoId(null);
-      setEditingTimeOccKey(null);
       setEditingCatOccKey(null);
       setShowInlineColorWheel(false);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        quickAddRef.current = null;
+        subQuickAddRef.current = null;
         setPopout(null);
         setPopoutShowDone(false);
         setQuickAdd(null);
@@ -400,6 +495,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         setEditingTitleOccKey(null);
         setEditingTimeOccKey(null);
         setEditingCatOccKey(null);
+        setEditingTodoId(null);
         setShowInlineColorWheel(false);
       }
     };
@@ -418,6 +514,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
     assignPickerTodoId,
     editingTimeOccKey,
     editingCatOccKey,
+    flushWeekDrafts,
   ]);
 
   const occurrencesByDate = useMemo(() => {
@@ -961,7 +1058,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
               {isLooseOpen && (
                 <div
                   data-week-popover="true"
-                  className={`absolute top-full z-40 mt-1 w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-xl ${
+                  className={`absolute top-full z-40 mt-1 w-80 rounded-xl border border-slate-200 bg-white p-3 shadow-xl ${
                     alignRight ? 'right-0' : 'left-0'
                   }`}
                 >
@@ -971,7 +1068,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setOpenLooseDay(null)}
+                      onClick={() => {
+                        flushWeekDrafts();
+                        setOpenLooseDay(null);
+                      }}
                       className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                     >
                       <X className="h-3.5 w-3.5" />
@@ -987,31 +1087,68 @@ export const WeekView: React.FC<WeekViewProps> = ({
                       {looseForDay.map((todo) => {
                         const done = isTodoCompletedOnDate(completions, todo.id, dateStr);
                         const pickerOpen = assignPickerTodoId === `loose::${todo.id}`;
+                        const isRenaming = editingTodoId === todo.id;
                         return (
                           <li key={todo.id} className="space-y-1">
                             <div className="flex items-start gap-1.5 rounded-lg px-1.5 py-1 hover:bg-slate-50">
                               <button
                                 type="button"
                                 onClick={() => onToggleTodo(todo.id, dateStr)}
-                                className="flex min-w-0 flex-1 items-start gap-2 text-left text-xs"
+                                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                  done
+                                    ? 'border-blue-600 bg-blue-600 text-white'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                                aria-label="Abhaken"
                               >
+                                {done && <Check className="h-3 w-3" />}
+                              </button>
+
+                              {isRenaming ? (
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingTodoTitle}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => setEditingTodoTitle(e.target.value)}
+                                  onBlur={async () => {
+                                    const clean = editingTodoTitle.trim();
+                                    setEditingTodoId(null);
+                                    if (clean && clean !== todo.title && onUpdateTodoFields) {
+                                      await onUpdateTodoFields(todo.id, {title: clean});
+                                    }
+                                  }}
+                                  onKeyDown={async (e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      const clean = editingTodoTitle.trim();
+                                      setEditingTodoId(null);
+                                      if (clean && clean !== todo.title && onUpdateTodoFields) {
+                                        await onUpdateTodoFields(todo.id, {title: clean});
+                                      }
+                                    } else if (e.key === 'Escape') {
+                                      setEditingTodoId(null);
+                                    }
+                                  }}
+                                  className="min-w-0 flex-1 rounded border border-blue-400 bg-white px-1.5 py-0.5 text-xs text-slate-900 outline-none"
+                                />
+                              ) : (
                                 <span
-                                  className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                                    done
-                                      ? 'border-blue-600 bg-blue-600 text-white'
-                                      : 'border-slate-300 bg-white'
-                                  }`}
-                                >
-                                  {done && <Check className="h-3 w-3" />}
-                                </span>
-                                <span
-                                  className={`flex-1 ${
+                                  onDoubleClick={(e) => {
+                                    if (!onUpdateTodoFields) return;
+                                    e.stopPropagation();
+                                    setEditingTodoId(todo.id);
+                                    setEditingTodoTitle(todo.title);
+                                  }}
+                                  className={`min-w-0 flex-1 cursor-text text-left text-xs ${
                                     done ? 'text-slate-400 line-through' : 'text-slate-800'
                                   }`}
+                                  title="Doppelklick: Name ändern"
                                 >
                                   {todo.title}
                                 </span>
-                              </button>
+                              )}
+
                               {onUpdateTodoFields && (
                                 <button
                                   type="button"
@@ -1034,6 +1171,21 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   />
                                 </button>
                               )}
+
+                              {onOpenLooseTodoRecurrence && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenLooseTodoRecurrence(todo)}
+                                  className={`shrink-0 rounded p-1 hover:bg-slate-200/70 ${
+                                    todo.recurrence_rule ? 'text-blue-600' : 'text-slate-400'
+                                  }`}
+                                  title="Wiederholung einstellen"
+                                  aria-label="Wiederholung einstellen"
+                                >
+                                  <Repeat className="h-3 w-3" />
+                                </button>
+                              )}
+
                               {dayOccs.length > 0 && (
                                 <button
                                   type="button"
@@ -1105,25 +1257,37 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     className="mt-2.5 flex gap-1.5 border-t border-slate-100 pt-2"
                     onSubmit={async (e) => {
                       e.preventDefault();
-                      if (!looseInput.trim()) return;
-                      await onQuickAddLooseTodo(looseInput.trim(), dateStr);
+                      const clean = looseInput.trim();
+                      if (!clean || looseSavingRef.current) return;
+                      looseSavingRef.current = true;
+                      looseInputRef.current = '';
                       setLooseInput('');
+                      try {
+                        await onQuickAddLooseTodo(clean, dateStr);
+                      } finally {
+                        looseSavingRef.current = false;
+                      }
                     }}
                   >
                     <input
                       type="text"
                       value={looseInput}
                       onChange={(e) => setLooseInput(e.target.value)}
-                      placeholder="Neues Tages-To-Do..."
+                      onBlur={async () => {
+                        const clean = looseInput.trim();
+                        if (!clean || looseSavingRef.current) return;
+                        looseSavingRef.current = true;
+                        looseInputRef.current = '';
+                        setLooseInput('');
+                        try {
+                          await onQuickAddLooseTodo(clean, dateStr);
+                        } finally {
+                          looseSavingRef.current = false;
+                        }
+                      }}
+                      placeholder="Neues Tages-To-Do (Enter / Verlassen speichert)..."
                       className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2 py-1 text-xs outline-none focus:border-blue-500"
                     />
-                    <button
-                      type="submit"
-                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800"
-                      aria-label="Hinzufügen"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
                   </form>
                 </div>
               )}
@@ -1202,6 +1366,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   if (e.button !== 0) return;
                   if ((e.target as HTMLElement).closest('[data-event-block="true"]')) return;
                   if ((e.target as HTMLElement).closest('[data-week-popover="true"]')) return;
+                  if ((e.target as HTMLElement).closest('[data-clock-popover="true"]')) return;
                   if (
                     popout ||
                     quickAdd ||
@@ -1211,13 +1376,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     editingTimeOccKey ||
                     editingCatOccKey
                   ) {
+                    flushWeekDrafts();
                     setPopout(null);
                     setPopoutShowDone(false);
-                    setQuickAdd(null);
-                    setSubQuickAdd(null);
                     setOpenLooseDay(null);
                     setAssignPickerTodoId(null);
-                    setEditingTimeOccKey(null);
                     setEditingCatOccKey(null);
                     setShowInlineColorWheel(false);
                     return;
@@ -1764,7 +1927,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           </div>
                         )}
 
-                        {/* Inline sub-event creation directly inside spacious event blocks */}
+                        {/* Inline sub-event creation directly inside spacious event blocks (auto-saves without save button) */}
                         {activeSubQuickAddForThis && heightPx >= 110 && (
                           <form
                             data-no-drag="true"
@@ -1773,14 +1936,20 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             className="mt-1 space-y-1 rounded-md border border-black/15 bg-white/95 p-1.5 text-slate-900 shadow-sm"
                             onSubmit={async (e) => {
                               e.preventDefault();
-                              if (!activeSubQuickAddForThis.title.trim()) return;
+                              const hasAny = Boolean(
+                                activeSubQuickAddForThis.title.trim() ||
+                                  activeSubQuickAddForThis.startTime.trim() ||
+                                  activeSubQuickAddForThis.endTime.trim()
+                              );
+                              if (!hasAny) return;
+                              subQuickAddRef.current = null;
+                              setSubQuickAdd(null);
                               await onCreateSubEvent(
                                 occ.event.id,
-                                activeSubQuickAddForThis.title.trim(),
+                                activeSubQuickAddForThis.title.trim() || 'Untertermin',
                                 activeSubQuickAddForThis.startTime || undefined,
                                 activeSubQuickAddForThis.endTime || undefined
                               );
-                              setSubQuickAdd(null);
                             }}
                           >
                             <div className="flex items-center gap-1">
@@ -1797,11 +1966,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 className="min-w-0 flex-1 rounded border border-slate-200 px-1.5 py-0.5 text-[11px] outline-none focus:border-blue-500"
                               />
                               <button
-                                type="submit"
-                                disabled={!activeSubQuickAddForThis.title.trim()}
-                                className="rounded bg-slate-900 p-1 text-white disabled:opacity-40"
+                                type="button"
+                                onClick={() => {
+                                  subQuickAddRef.current = null;
+                                  setSubQuickAdd(null);
+                                }}
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                title="Verwerfen"
                               >
-                                <Plus className="h-3 w-3" />
+                                <X className="h-3 w-3" />
                               </button>
                             </div>
                           </form>
@@ -1928,46 +2101,58 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         </button>
                       </div>
 
-                      {/* Inline Time Editor (double-click on time) */}
+                      {/* Inline Time Editor (double-click on time, analog clock, auto-saves) */}
                       {isEditingTime && (
-                        <form
+                        <div
                           data-no-drag="true"
                           data-week-popover="true"
                           onClick={(e) => e.stopPropagation()}
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            commitTimeEdit();
-                          }}
                           className={`absolute top-full z-50 mt-1 flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-900 shadow-2xl ${
                             popoutLeftSide ? 'right-0' : 'left-0'
                           }`}
                         >
-                          <input
-                            type="time"
-                            step={60}
-                            autoFocus
+                          <ClockTimePicker
+                            compact
                             value={editingStartVal}
-                            onChange={(e) => setEditingStartVal(e.target.value)}
-                            className="font-mono-tabular rounded-lg border border-slate-200 px-1.5 py-1 text-[11px] outline-none focus:border-blue-500"
-                            aria-label="Startzeit"
+                            onChange={(nextStart) => {
+                              setEditingStartVal(nextStart);
+                              if (nextStart && editingEndVal && editingEndVal > nextStart) {
+                                onMoveOrResize(
+                                  occ.event,
+                                  occ.originalDate,
+                                  dateAndTimeToIso(occ.displayDate, nextStart),
+                                  dateAndTimeToIso(occ.displayDate, editingEndVal)
+                                );
+                              }
+                            }}
+                            ariaLabel="Startzeit"
                           />
                           <span className="text-slate-400">–</span>
-                          <input
-                            type="time"
-                            step={60}
+                          <ClockTimePicker
+                            compact
                             value={editingEndVal}
-                            onChange={(e) => setEditingEndVal(e.target.value)}
-                            className="font-mono-tabular rounded-lg border border-slate-200 px-1.5 py-1 text-[11px] outline-none focus:border-blue-500"
-                            aria-label="Endzeit"
+                            onChange={(nextEnd) => {
+                              setEditingEndVal(nextEnd);
+                              if (editingStartVal && nextEnd && nextEnd > editingStartVal) {
+                                onMoveOrResize(
+                                  occ.event,
+                                  occ.originalDate,
+                                  dateAndTimeToIso(occ.displayDate, editingStartVal),
+                                  dateAndTimeToIso(occ.displayDate, nextEnd)
+                                );
+                              }
+                            }}
+                            ariaLabel="Endzeit"
                           />
                           <button
-                            type="submit"
-                            className="rounded-lg bg-slate-900 p-1.5 text-white hover:bg-slate-800"
-                            title="Uhrzeit übernehmen"
+                            type="button"
+                            onClick={() => commitTimeEdit()}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                            aria-label="Schließen"
                           >
-                            <Check className="h-3 w-3" />
+                            <X className="h-3 w-3" />
                           </button>
-                        </form>
+                        </div>
                       )}
 
                       {/* Inline Category & Color Picker (double-click on category) */}
@@ -2066,13 +2251,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         </div>
                       )}
 
-                      {/* Quick-Add Sub-Event Popover (for compact cards, anchored cleanly within viewport bounds) */}
+                      {/* Quick-Add Sub-Event Popover (for compact cards, analog clock + auto-save without save button) */}
                       {activeSubQuickAddForThis && heightPx < 110 && (
                         <div
                           data-no-drag="true"
                           data-week-popover="true"
                           onClick={(e) => e.stopPropagation()}
-                          className={`absolute top-full z-50 mt-1 w-60 rounded-xl border bg-white p-3 shadow-2xl ${
+                          className={`absolute top-full z-50 mt-1 w-64 rounded-xl border bg-white p-3 shadow-2xl ${
                             popoutLeftSide ? 'right-0' : 'left-0'
                           }`}
                           style={{borderColor: theme.lightBorder}}
@@ -2086,8 +2271,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={() => setSubQuickAdd(null)}
+                              onClick={() => {
+                                subQuickAddRef.current = null;
+                                setSubQuickAdd(null);
+                              }}
                               className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                              title="Verwerfen"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
@@ -2097,14 +2286,20 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             className="space-y-2"
                             onSubmit={async (e) => {
                               e.preventDefault();
-                              if (!activeSubQuickAddForThis.title.trim()) return;
+                              const hasAny = Boolean(
+                                activeSubQuickAddForThis.title.trim() ||
+                                  activeSubQuickAddForThis.startTime.trim() ||
+                                  activeSubQuickAddForThis.endTime.trim()
+                              );
+                              if (!hasAny) return;
+                              subQuickAddRef.current = null;
+                              setSubQuickAdd(null);
                               await onCreateSubEvent(
                                 occ.event.id,
-                                activeSubQuickAddForThis.title.trim(),
+                                activeSubQuickAddForThis.title.trim() || 'Untertermin',
                                 activeSubQuickAddForThis.startTime || undefined,
                                 activeSubQuickAddForThis.endTime || undefined
                               );
-                              setSubQuickAdd(null);
                             }}
                           >
                             <input
@@ -2120,44 +2315,36 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
                             />
                             <div className="grid grid-cols-2 gap-1.5">
-                              <input
-                                type="time"
+                              <ClockTimePicker
+                                compact
+                                allowEmpty
                                 value={activeSubQuickAddForThis.startTime}
-                                onChange={(e) =>
+                                onChange={(val) =>
                                   setSubQuickAdd((prev) =>
-                                    prev ? {...prev, startTime: e.target.value} : prev
+                                    prev ? {...prev, startTime: val} : prev
                                   )
                                 }
-                                className="font-mono-tabular rounded-lg border border-slate-200 px-2 py-1 text-[11px] outline-none"
-                                aria-label="Startzeit Untertermin"
+                                ariaLabel="Startzeit Untertermin"
+                                className="w-full"
                               />
-                              <input
-                                type="time"
+                              <ClockTimePicker
+                                compact
+                                allowEmpty
                                 value={activeSubQuickAddForThis.endTime}
-                                onChange={(e) =>
+                                onChange={(val) =>
                                   setSubQuickAdd((prev) =>
-                                    prev ? {...prev, endTime: e.target.value} : prev
+                                    prev ? {...prev, endTime: val} : prev
                                   )
                                 }
-                                className="font-mono-tabular rounded-lg border border-slate-200 px-2 py-1 text-[11px] outline-none"
-                                aria-label="Endzeit Untertermin"
+                                ariaLabel="Endzeit Untertermin"
+                                className="w-full"
                               />
-                            </div>
-                            <div className="flex justify-end">
-                              <button
-                                type="submit"
-                                disabled={!activeSubQuickAddForThis.title.trim()}
-                                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                                <span>Anlegen</span>
-                              </button>
                             </div>
                           </form>
                         </div>
                       )}
 
-                      {/* Quick-Add Todo Popover (anchored cleanly within column bounds so screen never shifts) */}
+                      {/* Quick-Add Todo Popover (auto-saves without save button) */}
                       {activeQuickAddForThis && (
                         <div
                           data-no-drag="true"
@@ -2177,8 +2364,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={() => setQuickAdd(null)}
+                              onClick={() => {
+                                quickAddRef.current = null;
+                                setQuickAdd(null);
+                              }}
                               className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                              title="Verwerfen"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
@@ -2188,13 +2379,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             className="space-y-2"
                             onSubmit={async (e) => {
                               e.preventDefault();
-                              if (!activeQuickAddForThis.title.trim()) return;
-                              await onCreateEventTodo(
-                                occ.event.id,
-                                activeQuickAddForThis.subEventId || null,
-                                activeQuickAddForThis.title.trim()
-                              );
+                              const clean = activeQuickAddForThis.title.trim();
+                              if (!clean) return;
+                              const subId = activeQuickAddForThis.subEventId || null;
+                              quickAddRef.current = null;
                               setQuickAdd(null);
+                              await onCreateEventTodo(occ.event.id, subId, clean);
                             }}
                           >
                             <input
@@ -2206,7 +2396,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   prev ? {...prev, title: e.target.value} : prev
                                 )
                               }
-                              placeholder="To-Do eingeben..."
+                              placeholder="To-Do eingeben (Enter / wegklicken speichert)..."
                               className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
                             />
 
@@ -2252,17 +2442,6 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 </div>
                               </div>
                             )}
-
-                            <div className="flex justify-end">
-                              <button
-                                type="submit"
-                                disabled={!activeQuickAddForThis.title.trim()}
-                                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                                <span>Hinzufügen</span>
-                              </button>
-                            </div>
                           </form>
                         </div>
                       )}
@@ -2332,32 +2511,80 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                     </div>
                                   )}
                                   <div className="flex items-start justify-between gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onToggleTodo(selectedTab.id, occ.displayDate)
-                                      }
-                                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
-                                    >
-                                      <span
+                                    <div className="flex min-w-0 flex-1 items-start gap-2 text-left">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onToggleTodo(selectedTab.id, occ.displayDate)
+                                        }
                                         className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
                                           done
                                             ? 'border-blue-600 bg-blue-600 text-white'
                                             : 'border-slate-400 bg-white'
                                         }`}
+                                        aria-label="Abhaken"
                                       >
                                         {done && <Check className="h-3 w-3" />}
-                                      </span>
-                                      <span
-                                        className={`text-xs font-medium ${
-                                          done
-                                            ? 'text-slate-400 line-through'
-                                            : 'text-slate-900'
-                                        }`}
-                                      >
-                                        {selectedTab.label}
-                                      </span>
-                                    </button>
+                                      </button>
+                                      {editingTodoId === selectedTab.id ? (
+                                        <input
+                                          type="text"
+                                          autoFocus
+                                          value={editingTodoTitle}
+                                          onClick={(e) => e.stopPropagation()}
+                                          onChange={(e) => setEditingTodoTitle(e.target.value)}
+                                          onBlur={async () => {
+                                            const clean = editingTodoTitle.trim();
+                                            setEditingTodoId(null);
+                                            if (
+                                              clean &&
+                                              clean !== selectedTab.label &&
+                                              onUpdateTodoFields
+                                            ) {
+                                              await onUpdateTodoFields(selectedTab.id, {
+                                                title: clean,
+                                              });
+                                            }
+                                          }}
+                                          onKeyDown={async (e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              const clean = editingTodoTitle.trim();
+                                              setEditingTodoId(null);
+                                              if (
+                                                clean &&
+                                                clean !== selectedTab.label &&
+                                                onUpdateTodoFields
+                                              ) {
+                                                await onUpdateTodoFields(selectedTab.id, {
+                                                  title: clean,
+                                                });
+                                              }
+                                            } else if (e.key === 'Escape') {
+                                              setEditingTodoId(null);
+                                            }
+                                          }}
+                                          className="min-w-0 flex-1 rounded border border-blue-400 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 outline-none"
+                                        />
+                                      ) : (
+                                        <span
+                                          onDoubleClick={(e) => {
+                                            if (!onUpdateTodoFields) return;
+                                            e.stopPropagation();
+                                            setEditingTodoId(selectedTab.id);
+                                            setEditingTodoTitle(selectedTab.label);
+                                          }}
+                                          className={`min-w-0 flex-1 cursor-text text-xs font-medium ${
+                                            done
+                                              ? 'text-slate-400 line-through'
+                                              : 'text-slate-900'
+                                          }`}
+                                          title="Doppelklick: Name ändern"
+                                        >
+                                          {selectedTab.label}
+                                        </span>
+                                      )}
+                                    </div>
                                     <div className="flex shrink-0 items-center gap-0.5">
                                       {onUpdateTodoFields && (
                                         <>

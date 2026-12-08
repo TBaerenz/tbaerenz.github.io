@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type {AttachmentItem, EventOccurrence} from '../types/planner';
-import {computeEventTheme, sanitizeExternalUrl} from '../utils/color';
+import {computeEventTheme} from '../utils/color';
 
 interface AttachmentsModalProps {
   occurrence: EventOccurrence | null;
@@ -64,9 +64,9 @@ export const AttachmentsModal: React.FC<AttachmentsModalProps> = ({
 
   const handleAddLink = async (e: React.FormEvent) => {
     e.preventDefault();
-    const safeUrl = sanitizeExternalUrl(linkUrl);
-    if (!safeUrl) {
-      setErrorMsg('Bitte eine gültige Web-URL (http:// oder https://) eingeben.');
+    const trimmedUrl = linkUrl.trim();
+    if (!trimmedUrl) {
+      setErrorMsg('Bitte einen Link oder Text eingeben.');
       return;
     }
     setBusy(true);
@@ -74,8 +74,8 @@ export const AttachmentsModal: React.FC<AttachmentsModalProps> = ({
     try {
       await onAddAttachment(occurrence.event.id, {
         type: 'link',
-        title: linkTitle.trim() || safeUrl,
-        url: safeUrl,
+        title: linkTitle.trim() || trimmedUrl,
+        url: trimmedUrl,
         sub_event_id: linkSubId || null,
       });
       setLinkTitle('');
@@ -219,10 +219,10 @@ export const AttachmentsModal: React.FC<AttachmentsModalProps> = ({
                 className="min-w-[130px] flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-blue-500"
               />
               <input
-                type="url"
+                type="text"
                 value={linkUrl}
                 onChange={(e) => setLinkUrl(e.target.value)}
-                placeholder="https://..."
+                placeholder="Link oder Text eingeben..."
                 className="min-w-[160px] flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-blue-500"
               />
               {occurrence.subEvents.length > 0 && (

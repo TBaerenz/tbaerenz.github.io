@@ -291,6 +291,10 @@ export default function App() {
                 onCreateEventTodo={planner.createEventTodo}
                 onReassignTodo={planner.reassignTodo}
                 onUpdateTodoFields={planner.updateTodoFields}
+                onOpenLooseTodoRecurrence={(todo) => {
+                  setEditingLooseTodo(todo);
+                  setLooseTodoRule(todo.recurrence_rule);
+                }}
                 onOpenAttachment={handleOpenAttachment}
               />
             )}
@@ -311,6 +315,7 @@ export default function App() {
                 onOpenEventRecurrence={setRecurrenceModalOcc}
                 onRequestDeleteEvent={setDeleteModalOcc}
                 onCreateSubEvent={planner.createSubEvent}
+                onUpdateSubEvent={planner.updateSubEvent}
                 onMoveOrResize={handleMoveOrResize}
                 onToggleTodo={planner.toggleTodoCompletion}
                 onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
@@ -356,6 +361,10 @@ export default function App() {
                 onDeleteTodoSubtask={planner.deleteTodoSubtask}
                 onDeleteTodo={planner.deleteTodo}
                 onReassignTodo={planner.reassignTodo}
+                onOpenLooseTodoRecurrence={(todo) => {
+                  setEditingLooseTodo(todo);
+                  setLooseTodoRule(todo.recurrence_rule);
+                }}
               />
             )}
 
@@ -545,33 +554,14 @@ export default function App() {
             </div>
             <RecurrenceEditor
               value={looseTodoRule}
-              onChange={setLooseTodoRule}
+              onChange={(nextRule) => {
+                setLooseTodoRule(nextRule);
+                void planner.updateTodoRecurrence(editingLooseTodo.id, nextRule);
+              }}
               defaultWeekday={parseLocalDate(
                 editingLooseTodo.due_date || selectedDate
               ).getDay()}
             />
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingLooseTodo(null)}
-                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700"
-              >
-                Abbrechen
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await planner.updateTodoRecurrence(
-                    editingLooseTodo.id,
-                    looseTodoRule
-                  );
-                  setEditingLooseTodo(null);
-                }}
-                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800"
-              >
-                Speichern
-              </button>
-            </div>
           </div>
         </div>
       )}
