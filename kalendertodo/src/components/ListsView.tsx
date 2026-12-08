@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {motion} from 'motion/react';
 import {
   ArrowDown,
@@ -22,6 +22,9 @@ import type {
   TodoSubtask,
 } from '../types/planner';
 import {
+  compareTodosByPriority,
+  computeArrowMoveWithPriority,
+  computeDropReorderWithPriority,
   getPriorityMeta,
   nextTodoPriority,
   normalizeTodoPriority,
@@ -54,7 +57,10 @@ interface ListsViewProps {
     patch: Partial<Pick<CustomListItem, 'title' | 'is_done' | 'priority' | 'subtasks' | 'sort_order'>>
   ) => Promise<void>;
   onDeleteItem: (id: string) => Promise<void>;
-  onReorderItems: (orderedIds: string[]) => Promise<void>;
+  onReorderItems: (
+    orderedIds: string[],
+    priorityUpdates?: Record<string, TodoPriority>
+  ) => Promise<void>;
 }
 
 export const ListsView: React.FC<ListsViewProps> = ({
@@ -82,11 +88,31 @@ export const ListsView: React.FC<ListsViewProps> = ({
 
   const [newItemTitle, setNewItemTitle] = useState('');
   const [newItemPriority, setNewItemPriority] = useState<TodoPriority>(1);
-  const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
+  const [showDoneItems, setShowDoneItems] = useState(false);
 
   const [expandedItemIds, setExpandedItemIds] = useState<Set<string>>(new Set());
   const [subtaskInputs, setSubtaskInputs] = useState<Record<string, string>>({});
   const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
+  const [dragTarget, setDragTarget] = useState<{
+    id: string;
+    position: 'before' | 'after';
+  } | null>(null);
+
+  const [recentlyMovedItemId, setRecentlyMovedItemId] = useState<string | null>(null);
+  const recentTimerRef = useRef<number | null>(null);
+  const markRecentlyMoved = useCallback((itemId: string) => {
+    setRecentlyMovedItemId(itemId);
+    if (recentTimerRef.current) window.clearTimeout(recentTimerRef.current);
+    recentTimerRef.current = window.setTimeout(() => {
+      setRecentlyMovedItemId((prev) => (prev === itemId ? null : prev));
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recentTimerRef.current) window.clearTimeout(recentTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (lists.length === 0) {
@@ -107,22 +133,19 @@ export const ListsView: React.FC<ListsViewProps> = ({
     if (!activeList) return [];
     return items
       .filter((it) => it.list_id === activeList.id)
-      .sort(
-        (a, b) =>
-          normalizeTodoPriority(b.priority) - normalizeTodoPriority(a.priority) ||
-          a.sort_order - b.sort_order
-      );
+      .sort(compareTodosByPriority);
   }, [activeList, items]);
 
-  const filteredItems = useMemo(() => {
-    return activeItemsRaw.filter((it) => {
-      if (filter === 'open') return !it.is_done;
-      if (filter === 'done') return it.is_done;
-      return true;
-    });
-  }, [activeItemsRaw, filter]);
+  const openItems = useMemo(
+    () => activeItemsRaw.filter((it) => !it.is_done),
+    [activeItemsRaw]
+  );
+  const doneItems = useMemo(
+    () => activeItemsRaw.filter((it) => it.is_done),
+    [activeItemsRaw]
+  );
 
-  const doneCount = activeItemsRaw.filter((it) => it.is_done).length;
+  const doneCount = doneItems.length;
 
   const toggleExpand = (itemId: string) => {
     setExpandedItemIds((prev) => {
@@ -134,14 +157,13 @@ export const ListsView: React.FC<ListsViewProps> = ({
   };
 
   const moveItem = async (itemId: string, delta: -1 | 1) => {
-    const ids = activeItemsRaw.map((it) => it.id);
-    const idx = ids.indexOf(itemId);
-    const targetIdx = idx + delta;
-    if (idx === -1 || targetIdx < 0 || targetIdx >= ids.length) return;
-    const next = [...ids];
-    const [moved] = next.splice(idx, 1);
-    next.splice(targetIdx, 0, moved);
-    await onReorderItems(next);
+    const res = computeArrowMoveWithPriority(openItems, itemId, delta);
+    if (!res || res.orderedIds.length === 0) return;
+    markRecentlyMoved(itemId);
+    await onReorderItems(
+      [...res.orderedIds, ...doneItems.map((d) => d.id)],
+      Object.keys(res.priorityUpdates).length > 0 ? res.priorityUpdates : undefined
+    );
   };
 
   const handleToggleSubtask = async (item: CustomListItem, subtaskId: string) => {
@@ -405,39 +427,9 @@ export const ListsView: React.FC<ListsViewProps> = ({
                 )}
               </div>
 
-              {/* Filter Controls */}
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
-                  {(
-                    [
-                      {key: 'all', label: 'Alle'},
-                      {key: 'open', label: 'Offen'},
-                      {key: 'done', label: 'Erledigt'},
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.key}
-                      type="button"
-                      onClick={() => setFilter(f.key)}
-                      className={`rounded-md px-3 py-1 text-xs font-medium whitespace-nowrap ${
-                        filter === f.key
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
-
-                <span className="text-[11px] font-medium text-slate-400">
-                  Automatisch nach Priorität sortiert
-                </span>
-              </div>
-
               {/* Quick Add Item */}
               <form
-                className="mt-3 flex flex-wrap gap-2"
+                className="mt-4 flex flex-wrap gap-2"
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!newItemTitle.trim()) return;
@@ -481,238 +473,356 @@ export const ListsView: React.FC<ListsViewProps> = ({
 
               {/* Items List */}
               <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white">
-                {filteredItems.length === 0 ? (
+                {activeItemsRaw.length === 0 ? (
                   <div className="p-8 text-center text-sm text-slate-400">
-                    {activeItemsRaw.length === 0
-                      ? 'Diese Liste ist noch leer.'
-                      : 'Keine Einträge passend zum Filter.'}
+                    Diese Liste ist noch leer.
                   </div>
                 ) : (
-                  <div className="divide-y divide-slate-100">
-                    {filteredItems.map((item) => {
-                      const rawIdx = activeItemsRaw.findIndex((x) => x.id === item.id);
-                      const isExpanded = expandedItemIds.has(item.id);
-                      const subtasks = item.subtasks || [];
-                      const doneSubCount = subtasks.filter((st) => st.completed).length;
-                      const prioMeta = getPriorityMeta(item.priority);
+                  <div>
+                    {(() => {
+                      const hasMixedTiers =
+                        new Set(openItems.map((it) => normalizeTodoPriority(it.priority)))
+                          .size > 1;
+                      const renderListItem = (
+                        item: CustomListItem,
+                        idx: number,
+                        isDoneSection: boolean
+                      ) => {
+                        const isExpanded = expandedItemIds.has(item.id);
+                        const subtasks = item.subtasks || [];
+                        const doneSubCount = subtasks.filter((st) => st.completed).length;
+                        const prioMeta = getPriorityMeta(item.priority);
+                        const isRecent = recentlyMovedItemId === item.id;
+                        const isDropBefore =
+                          !isDoneSection &&
+                          dragTarget?.id === item.id &&
+                          dragTarget.position === 'before';
+                        const isDropAfter =
+                          !isDoneSection &&
+                          dragTarget?.id === item.id &&
+                          dragTarget.position === 'after';
 
-                      return (
-                        <motion.div
-                          layout
-                          transition={{type: 'spring', stiffness: 420, damping: 32}}
-                          key={item.id}
-                        >
-                          <div
-                            draggable
-                            onDragStart={() => setDraggingItemId(item.id)}
-                            onDragOver={(e) => {
-                              if (draggingItemId && draggingItemId !== item.id) {
-                                e.preventDefault();
-                              }
-                            }}
-                            onDrop={async (e) => {
-                              e.preventDefault();
-                              if (!draggingItemId || draggingItemId === item.id) {
-                                return;
-                              }
-                              const ids = activeItemsRaw.map((x) => x.id);
-                              const from = ids.indexOf(draggingItemId);
-                              const to = ids.indexOf(item.id);
-                              setDraggingItemId(null);
-                              if (from !== -1 && to !== -1) {
-                                const next = [...ids];
-                                const [moved] = next.splice(from, 1);
-                                next.splice(to, 0, moved);
-                                await onReorderItems(next);
-                              }
-                            }}
-                            onDragEnd={() => setDraggingItemId(null)}
-                            className={`px-4 py-3 hover:bg-slate-50/80 ${
-                              draggingItemId === item.id ? 'opacity-50' : ''
-                            }`}
-                          >
-                          <div className="flex min-h-[44px] items-center justify-between gap-2">
-                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                              <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-300" />
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void onUpdateItem(item.id, {is_done: !item.is_done})
-                                }
-                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                                  item.is_done
-                                    ? 'border-blue-600 bg-blue-600 text-white'
-                                    : 'border-slate-300 bg-white'
+                        const prevItem = !isDoneSection && idx > 0 ? openItems[idx - 1] : null;
+                        const itemPrio = normalizeTodoPriority(item.priority);
+                        const prevPrio = prevItem
+                          ? normalizeTodoPriority(prevItem.priority)
+                          : null;
+                        const showTierDivider =
+                          !isDoneSection &&
+                          ((idx === 0 && (hasMixedTiers || itemPrio > 1)) ||
+                            (prevPrio !== null && prevPrio !== itemPrio));
+
+                        return (
+                          <React.Fragment key={item.id}>
+                            {showTierDivider && (
+                              <div className="flex items-center gap-2 border-t border-slate-200 bg-slate-50/70 px-4 py-1 first:border-t-0">
+                                <span className="h-px flex-1 bg-slate-300" />
+                                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                  Priorität: {prioMeta.shortLabel}
+                                </span>
+                                <span className="h-px flex-1 bg-slate-300" />
+                              </div>
+                            )}
+                            <motion.div
+                              layout
+                              transition={{type: 'spring', stiffness: 420, damping: 32}}
+                              className="border-t border-slate-100 first:border-t-0"
+                            >
+                              <div
+                                draggable={!isDoneSection}
+                                onDragStart={() => {
+                                  if (isDoneSection) return;
+                                  setDraggingItemId(item.id);
+                                }}
+                                onDragOver={(e) => {
+                                  if (
+                                    isDoneSection ||
+                                    !draggingItemId ||
+                                    draggingItemId === item.id
+                                  ) {
+                                    return;
+                                  }
+                                  e.preventDefault();
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const position =
+                                    e.clientY - rect.top < rect.height / 2
+                                      ? 'before'
+                                      : 'after';
+                                  setDragTarget({id: item.id, position});
+                                }}
+                                onDragLeave={(e) => {
+                                  if (
+                                    !e.currentTarget.contains(
+                                      e.relatedTarget as Node | null
+                                    )
+                                  ) {
+                                    setDragTarget((prev) =>
+                                      prev?.id === item.id ? null : prev
+                                    );
+                                  }
+                                }}
+                                onDrop={async (e) => {
+                                  if (isDoneSection) return;
+                                  e.preventDefault();
+                                  if (!draggingItemId || draggingItemId === item.id) {
+                                    setDragTarget(null);
+                                    return;
+                                  }
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const position =
+                                    e.clientY - rect.top < rect.height / 2
+                                      ? 'before'
+                                      : 'after';
+                                  const res = computeDropReorderWithPriority(
+                                    openItems,
+                                    draggingItemId,
+                                    item.id,
+                                    position
+                                  );
+                                  const movedId = draggingItemId;
+                                  setDraggingItemId(null);
+                                  setDragTarget(null);
+                                  if (res && res.orderedIds.length > 0) {
+                                    markRecentlyMoved(movedId);
+                                    await onReorderItems(
+                                      [...res.orderedIds, ...doneItems.map((d) => d.id)],
+                                      Object.keys(res.priorityUpdates).length > 0
+                                        ? res.priorityUpdates
+                                        : undefined
+                                    );
+                                  }
+                                }}
+                                onDragEnd={() => {
+                                  setDraggingItemId(null);
+                                  setDragTarget(null);
+                                }}
+                                className={`px-4 py-3 transition-colors hover:bg-slate-50/80 ${
+                                  draggingItemId === item.id ? 'opacity-50' : ''
+                                } ${
+                                  isRecent
+                                    ? 'bg-blue-50/90 ring-2 ring-inset ring-blue-500'
+                                    : ''
+                                } ${
+                                  isDropBefore ? 'border-t-4 border-t-blue-500' : ''
+                                } ${
+                                  isDropAfter ? 'border-b-4 border-b-blue-500' : ''
                                 }`}
-                                aria-label="Abhaken"
                               >
-                                {item.is_done && <Check className="h-3.5 w-3.5" />}
-                              </button>
-
-                              {/* Click item body to toggle subtasks */}
-                              <button
-                                type="button"
-                                onClick={() => toggleExpand(item.id)}
-                                className="min-w-0 flex-1 text-left"
-                                title="Klicken zum Auf- oder Zuklappen der Unteraufgaben"
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className={`text-sm font-medium ${
-                                      item.is_done
-                                        ? 'text-slate-400 line-through'
-                                        : 'text-slate-900'
-                                    }`}
-                                  >
-                                    {item.title}
-                                  </span>
-                                  {isExpanded ? (
-                                    <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
-                                  ) : (
-                                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />
-                                  )}
-                                </div>
-
-                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                                  <span className="font-semibold text-slate-700">
-                                    Priorität: {prioMeta.shortLabel}
-                                  </span>
-                                  {subtasks.length > 0 && (
-                                    <>
-                                      <span aria-hidden="true">·</span>
-                                      <span className="font-mono-tabular inline-flex items-center gap-1 font-semibold text-slate-700">
-                                        <ListChecks className="h-3.5 w-3.5 text-slate-400" />
-                                        {doneSubCount} von {subtasks.length} abgeschlossen
-                                      </span>
-                                    </>
-                                  )}
-                                </div>
-                              </button>
-                            </div>
-
-                            <div className="flex shrink-0 items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void onUpdateItem(item.id, {
-                                    priority: nextTodoPriority(item.priority),
-                                  })
-                                }
-                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${prioMeta.className}`}
-                                title="Priorität durch Klick wechseln (Niedrig → Mittel → Hoch)"
-                                aria-label="Priorität ändern"
-                              >
-                                {prioMeta.shortLabel}
-                              </button>
-
-                              {activeItemsRaw.length > 1 && (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={rawIdx <= 0}
-                                    onClick={() => void moveItem(item.id, -1)}
-                                    className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25"
-                                    title="Nach oben"
-                                  >
-                                    <ArrowUp className="h-3.5 w-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={rawIdx >= activeItemsRaw.length - 1}
-                                    onClick={() => void moveItem(item.id, 1)}
-                                    className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25"
-                                    title="Nach unten"
-                                  >
-                                    <ArrowDown className="h-3.5 w-3.5" />
-                                  </button>
-                                </>
-                              )}
-
-                              <button
-                                type="button"
-                                onClick={() => void onDeleteItem(item.id)}
-                                className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                title="Eintrag löschen"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Expandable Subtasks */}
-                          {isExpanded && (
-                            <div className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2.5 pl-8">
-                              {subtasks.map((st) => (
-                                <div
-                                  key={st.id}
-                                  className="flex items-center justify-between gap-2 text-xs"
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleToggleSubtask(item, st.id)}
-                                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                  >
-                                    <span
-                                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                                        st.completed
+                                <div className="flex min-h-[44px] items-center justify-between gap-2">
+                                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                    {!isDoneSection && (
+                                      <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-300" />
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void onUpdateItem(item.id, {is_done: !item.is_done})
+                                      }
+                                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                                        item.is_done
                                           ? 'border-blue-600 bg-blue-600 text-white'
                                           : 'border-slate-300 bg-white'
                                       }`}
+                                      aria-label="Abhaken"
                                     >
-                                      {st.completed && <Check className="h-3 w-3 stroke-[3]" />}
-                                    </span>
-                                    <span
-                                      className={`truncate ${
-                                        st.completed
-                                          ? 'text-slate-400 line-through'
-                                          : 'text-slate-800'
-                                      }`}
-                                    >
-                                      {st.title}
-                                    </span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleDeleteSubtask(item, st.id)}
-                                    className="rounded p-1 text-slate-400 hover:text-red-600"
-                                  >
-                                    <X className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              ))}
+                                      {item.is_done && <Check className="h-3.5 w-3.5" />}
+                                    </button>
 
-                              <form
-                                className="flex items-center gap-2 pt-1"
-                                onSubmit={async (e) => {
-                                  e.preventDefault();
-                                  await handleAddSubtask(item);
-                                }}
+                                    {/* Click item body to toggle subtasks */}
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleExpand(item.id)}
+                                      className="min-w-0 flex-1 text-left"
+                                      title="Klicken zum Auf- oder Zuklappen der Unteraufgaben"
+                                    >
+                                      <div className="flex items-center gap-1.5">
+                                        <span
+                                          className={`text-sm font-medium ${
+                                            item.is_done
+                                              ? 'text-slate-400 line-through'
+                                              : 'text-slate-900'
+                                          }`}
+                                        >
+                                          {item.title}
+                                        </span>
+                                        {isExpanded ? (
+                                          <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+                                        ) : (
+                                          <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />
+                                        )}
+                                      </div>
+
+                                      {subtasks.length > 0 && (
+                                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                                          <span className="font-mono-tabular inline-flex items-center gap-1 font-semibold text-slate-700">
+                                            <ListChecks className="h-3.5 w-3.5 text-slate-400" />
+                                            {doneSubCount} von {subtasks.length} abgeschlossen
+                                          </span>
+                                        </div>
+                                      )}
+                                    </button>
+                                  </div>
+
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        markRecentlyMoved(item.id);
+                                        void onUpdateItem(item.id, {
+                                          priority: nextTodoPriority(item.priority),
+                                        });
+                                      }}
+                                      className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${prioMeta.className}`}
+                                      title="Priorität durch Klick wechseln (Niedrig → Mittel → Hoch)"
+                                      aria-label="Priorität ändern"
+                                    >
+                                      {prioMeta.shortLabel}
+                                    </button>
+
+                                    {!isDoneSection && openItems.length > 1 && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={idx <= 0}
+                                          onClick={() => void moveItem(item.id, -1)}
+                                          className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25"
+                                          title="Nach oben"
+                                        >
+                                          <ArrowUp className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={idx >= openItems.length - 1}
+                                          onClick={() => void moveItem(item.id, 1)}
+                                          className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25"
+                                          title="Nach unten"
+                                        >
+                                          <ArrowDown className="h-3.5 w-3.5" />
+                                        </button>
+                                      </>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      onClick={() => void onDeleteItem(item.id)}
+                                      className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                      title="Eintrag löschen"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Expandable Subtasks */}
+                                {isExpanded && (
+                                  <div className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2.5 pl-8">
+                                    {subtasks.map((st) => (
+                                      <div
+                                        key={st.id}
+                                        className="flex items-center justify-between gap-2 text-xs"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleToggleSubtask(item, st.id)}
+                                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                        >
+                                          <span
+                                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                              st.completed
+                                                ? 'border-blue-600 bg-blue-600 text-white'
+                                                : 'border-slate-300 bg-white'
+                                            }`}
+                                          >
+                                            {st.completed && <Check className="h-3 w-3 stroke-[3]" />}
+                                          </span>
+                                          <span
+                                            className={`truncate ${
+                                              st.completed
+                                                ? 'text-slate-400 line-through'
+                                                : 'text-slate-800'
+                                            }`}
+                                          >
+                                            {st.title}
+                                          </span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleDeleteSubtask(item, st.id)}
+                                          className="rounded p-1 text-slate-400 hover:text-red-600"
+                                        >
+                                          <X className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    ))}
+
+                                    <form
+                                      className="flex items-center gap-2 pt-1"
+                                      onSubmit={async (e) => {
+                                        e.preventDefault();
+                                        await handleAddSubtask(item);
+                                      }}
+                                    >
+                                      <input
+                                        type="text"
+                                        value={subtaskInputs[item.id] || ''}
+                                        onChange={(e) =>
+                                          setSubtaskInputs((prev) => ({
+                                            ...prev,
+                                            [item.id]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder="Neue Unteraufgabe..."
+                                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
+                                      />
+                                      <button
+                                        type="submit"
+                                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                      >
+                                        + Unteraufgabe
+                                      </button>
+                                    </form>
+                                  </div>
+                                )}
+                              </div>
+                            </motion.div>
+                          </React.Fragment>
+                        );
+                      };
+
+                      return (
+                        <>
+                          {openItems.length === 0 ? (
+                            <div className="px-4 py-6 text-center text-xs text-slate-400">
+                              Alle Einträge in dieser Liste sind erledigt.
+                            </div>
+                          ) : (
+                            openItems.map((it, idx) => renderListItem(it, idx, false))
+                          )}
+
+                          {doneItems.length > 0 && (
+                            <div className="border-t border-slate-200 bg-slate-50/70">
+                              <button
+                                type="button"
+                                onClick={() => setShowDoneItems((v) => !v)}
+                                className="flex w-full items-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-500 hover:bg-slate-100/80 hover:text-slate-800"
                               >
-                                <input
-                                  type="text"
-                                  value={subtaskInputs[item.id] || ''}
-                                  onChange={(e) =>
-                                    setSubtaskInputs((prev) => ({
-                                      ...prev,
-                                      [item.id]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="Neue Unteraufgabe..."
-                                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
-                                />
-                                <button
-                                  type="submit"
-                                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                                >
-                                  + Unteraufgabe
-                                </button>
-                              </form>
+                                {showDoneItems ? (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5" />
+                                )}
+                                <span>Erledigte To-Dos ({doneItems.length})</span>
+                              </button>
+                              {showDoneItems && (
+                                <div className="divide-y divide-slate-100 border-t border-slate-200 bg-white">
+                                  {doneItems.map((it, idx) => renderListItem(it, idx, true))}
+                                </div>
+                              )}
                             </div>
                           )}
-                          </div>
-                        </motion.div>
+                        </>
                       );
-                    })}
+                    })()}
                   </div>
                 )}
               </div>

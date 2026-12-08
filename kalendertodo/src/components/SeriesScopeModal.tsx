@@ -40,7 +40,7 @@ export const SeriesScopeModal: React.FC<SeriesScopeModalProps> = ({
           <div className="flex items-center gap-2">
             <Repeat className="h-4 w-4 text-blue-600" />
             <h3 className="text-sm font-semibold text-slate-900">
-              Wiederkehrenden Termin verschieben
+              Wiederkehrenden Termin ändern
             </h3>
           </div>
           <button

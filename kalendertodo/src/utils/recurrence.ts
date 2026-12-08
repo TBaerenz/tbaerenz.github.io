@@ -428,12 +428,98 @@ export function nextTodoPriority(priority: TodoPriority | number | undefined): T
   return 1;
 }
 
-export function compareTodosByPriority(a: TodoItem, b: TodoItem): number {
+export function compareTodosByPriority(
+  a: {priority?: TodoPriority; sort_order?: number},
+  b: {priority?: TodoPriority; sort_order?: number}
+): number {
   const pDiff = normalizeTodoPriority(b.priority) - normalizeTodoPriority(a.priority);
   if (pDiff !== 0) return pDiff;
-  const starDiff = Number(Boolean(b.is_starred)) - Number(Boolean(a.is_starred));
-  if (starDiff !== 0) return starDiff;
   return (a.sort_order ?? 0) - (b.sort_order ?? 0);
+}
+
+export function computeDropReorderWithPriority<
+  T extends {id: string; priority?: TodoPriority},
+>(
+  sortedItems: T[],
+  draggedId: string,
+  targetId: string,
+  position: 'before' | 'after'
+): {
+  orderedIds: string[];
+  newPriority: TodoPriority;
+  priorityUpdates: Record<string, TodoPriority>;
+} | null {
+  if (draggedId === targetId) return null;
+  const draggedItem = sortedItems.find((it) => it.id === draggedId);
+  if (!draggedItem) return null;
+
+  const remaining = sortedItems.filter((it) => it.id !== draggedId);
+  const targetIdx = remaining.findIndex((it) => it.id === targetId);
+  if (targetIdx === -1) return null;
+
+  const insertIndex = position === 'before' ? targetIdx : targetIdx + 1;
+  const aboveItem = insertIndex > 0 ? remaining[insertIndex - 1] : null;
+  const belowItem = insertIndex < remaining.length ? remaining[insertIndex] : null;
+
+  const oldPriority = normalizeTodoPriority(draggedItem.priority);
+  let newPriority: TodoPriority;
+  if (aboveItem) {
+    newPriority = normalizeTodoPriority(aboveItem.priority);
+  } else if (belowItem) {
+    newPriority = Math.max(oldPriority, normalizeTodoPriority(belowItem.priority)) as TodoPriority;
+  } else {
+    newPriority = oldPriority;
+  }
+
+  const next = [...remaining];
+  next.splice(insertIndex, 0, draggedItem);
+
+  const priorityUpdates: Record<string, TodoPriority> = {};
+  if (newPriority !== oldPriority) {
+    priorityUpdates[draggedId] = newPriority;
+  }
+
+  return {
+    orderedIds: next.map((it) => it.id),
+    newPriority,
+    priorityUpdates,
+  };
+}
+
+export function computeArrowMoveWithPriority<
+  T extends {id: string; priority?: TodoPriority},
+>(
+  sortedItems: T[],
+  itemId: string,
+  delta: -1 | 1
+): {
+  orderedIds: string[];
+  newPriority: TodoPriority;
+  priorityUpdates: Record<string, TodoPriority>;
+} | null {
+  const idx = sortedItems.findIndex((it) => it.id === itemId);
+  const targetIdx = idx + delta;
+  if (idx === -1 || targetIdx < 0 || targetIdx >= sortedItems.length) return null;
+
+  const movedItem = sortedItems[idx];
+  const neighbor = sortedItems[targetIdx];
+  const oldPriority = normalizeTodoPriority(movedItem.priority);
+  const newPriority = normalizeTodoPriority(neighbor.priority);
+
+  const next = [...sortedItems];
+  const [removed] = next.splice(idx, 1);
+  next.splice(targetIdx, 0, removed);
+
+  const priorityUpdates: Record<string, TodoPriority> = {};
+  if (newPriority !== oldPriority) {
+    priorityUpdates[itemId] = newPriority;
+  }
+
+  return {
+    orderedIds: next.map((it) => it.id),
+    newPriority,
+    priorityUpdates,
+  };
 }
 
 export function getPriorityMeta(priority: TodoPriority | number | undefined): {

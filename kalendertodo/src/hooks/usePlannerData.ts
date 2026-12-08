@@ -1042,6 +1042,192 @@ export function usePlannerData() {
     await refreshAll({silent: true});
   };
 
+  const updateEventDetails = async (
+    event: CalendarEvent,
+    occurrenceDate: string,
+    scope: 'single' | 'series',
+    patch: {
+      title?: string;
+      category_id?: string | null;
+      custom_color?: string | null;
+    }
+  ) => {
+    if (!supabase || !user) return;
+
+    if (event.recurrence_rule && scope === 'single' && typeof patch.title === 'string') {
+      const cleanTitle = patch.title.trim();
+      if (!cleanTitle) return;
+      const existingEx = data.exceptions.find(
+        (ex) => ex.event_id === event.id && ex.occurrence_date === occurrenceDate
+      );
+      setData((prev) => {
+        const exists = prev.exceptions.some(
+          (ex) => ex.event_id === event.id && ex.occurrence_date === occurrenceDate
+        );
+        const nextExceptions = exists
+          ? prev.exceptions.map((ex) =>
+              ex.event_id === event.id && ex.occurrence_date === occurrenceDate
+                ? {...ex, override_title: cleanTitle, is_deleted: false}
+                : ex
+            )
+          : [
+              ...prev.exceptions,
+              {
+                id: `temp-ex-${crypto.randomUUID()}`,
+                user_id: user.id,
+                event_id: event.id,
+                occurrence_date: occurrenceDate,
+                is_deleted: false,
+                is_cancelled: null,
+                override_title: cleanTitle,
+                override_start_at: null,
+                override_end_at: null,
+              },
+            ];
+        return {...prev, exceptions: nextExceptions};
+      });
+
+      const {error} = await supabase.from('event_exceptions').upsert(
+        {
+          user_id: user.id,
+          event_id: event.id,
+          occurrence_date: occurrenceDate,
+          is_deleted: false,
+          override_title: cleanTitle,
+          override_start_at: existingEx?.override_start_at ?? null,
+          override_end_at: existingEx?.override_end_at ?? null,
+        },
+        {onConflict: 'event_id,occurrence_date'}
+      );
+      if (error) {
+        await refreshAll({silent: true});
+        throw error;
+      }
+      await refreshAll({silent: true});
+      return;
+    }
+
+    const dbPatch: Record<string, unknown> = {};
+    if (typeof patch.title === 'string') {
+      const clean = patch.title.trim();
+      if (!clean) return;
+      dbPatch.title = clean;
+    }
+    if ('category_id' in patch) dbPatch.category_id = patch.category_id ?? null;
+    if ('custom_color' in patch) dbPatch.custom_color = patch.custom_color ?? null;
+
+    if (Object.keys(dbPatch).length === 0) return;
+
+    setData((prev) => ({
+      ...prev,
+      events: prev.events.map((ev) =>
+        ev.id === event.id ? ({...ev, ...dbPatch} as CalendarEvent) : ev
+      ),
+    }));
+
+    const {error} = await supabase
+      .from('events')
+      .update(dbPatch)
+      .eq('id', event.id)
+      .eq('user_id', user.id);
+    if (error) {
+      await refreshAll({silent: true});
+      throw error;
+    }
+    await refreshAll({silent: true});
+  };
+
+  const addEventAttachment = async (
+    eventId: string,
+    payload: {
+      type: 'link' | 'file';
+      title: string;
+      url?: string | null;
+      pendingFile?: File;
+      sub_event_id?: string | null;
+    }
+  ) => {
+    if (!supabase || !user) return;
+    const nextOrder = data.attachments.filter((a) => a.event_id === eventId).length;
+    const subEventId = payload.sub_event_id || null;
+
+    if (payload.type === 'link') {
+      const safeUrl = sanitizeExternalUrl(payload.url || '');
+      if (!safeUrl) {
+        throw new Error('Bitte eine gültige Web-URL (http:// oder https://) eingeben.');
+      }
+      const {data: inserted, error} = await supabase
+        .from('attachments')
+        .insert({
+          user_id: user.id,
+          event_id: eventId,
+          sub_event_id: subEventId,
+          type: 'link',
+          title: payload.title.trim() || safeUrl,
+          url: safeUrl,
+          sort_order: nextOrder,
+        })
+        .select('*')
+        .single();
+      if (error) throw error;
+      setData((prev) => ({
+        ...prev,
+        attachments: [...prev.attachments, inserted as AttachmentItem],
+      }));
+      return;
+    }
+
+    if (payload.type === 'file' && payload.pendingFile) {
+      const cleanName = payload.pendingFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const path = `${user.id}/${crypto.randomUUID()}-${cleanName}`;
+      const {error: upErr} = await supabase.storage
+        .from('attachments')
+        .upload(path, payload.pendingFile, {upsert: false});
+      if (upErr) throw upErr;
+
+      const {data: inserted, error} = await supabase
+        .from('attachments')
+        .insert({
+          user_id: user.id,
+          event_id: eventId,
+          sub_event_id: subEventId,
+          type: 'file',
+          title: payload.title.trim() || payload.pendingFile.name || 'Dokument',
+          storage_path: path,
+          mime_type: payload.pendingFile.type || 'application/octet-stream',
+          file_size: payload.pendingFile.size,
+          sort_order: nextOrder,
+        })
+        .select('*')
+        .single();
+      if (error) throw error;
+      setData((prev) => ({
+        ...prev,
+        attachments: [...prev.attachments, inserted as AttachmentItem],
+      }));
+    }
+  };
+
+  const deleteEventAttachment = async (attachment: AttachmentItem) => {
+    if (!supabase || !user) return;
+    setData((prev) => ({
+      ...prev,
+      attachments: prev.attachments.filter((a) => a.id !== attachment.id),
+    }));
+    if (attachment.storage_path) {
+      await supabase.storage.from('attachments').remove([attachment.storage_path]);
+    }
+    const {error} = await supabase
+      .from('attachments')
+      .delete()
+      .eq('id', attachment.id)
+      .eq('user_id', user.id);
+    if (error) {
+      await refreshAll({silent: true});
+      throw error;
+    }
+  };
+
   const createSubEvent = async (
     eventId: string,
     title: string,
@@ -1366,27 +1552,56 @@ export function usePlannerData() {
     await updateTodoFields(todoId, {subtasks: nextSubtasks});
   };
 
-  const reorderEventTodos = async (orderedTodoIds: string[]) => {
+  const reorderEventTodos = async (
+    orderedTodoIds: string[],
+    priorityUpdates?: Record<string, TodoPriority>
+  ) => {
     if (!supabase || !user || orderedTodoIds.length === 0) return;
     const orderMap = new Map<string, number>();
     orderedTodoIds.forEach((id, idx) => orderMap.set(id, idx));
 
     setData((prev) => ({
       ...prev,
-      todos: prev.todos.map((t) =>
-        orderMap.has(t.id) ? {...t, sort_order: orderMap.get(t.id)!} : t
-      ),
+      todos: prev.todos.map((t) => {
+        if (!orderMap.has(t.id)) return t;
+        const nextPrio = priorityUpdates?.[t.id];
+        return {
+          ...t,
+          sort_order: orderMap.get(t.id)!,
+          ...(typeof nextPrio === 'number' ? {priority: nextPrio} : {}),
+        };
+      }),
     }));
 
-    await Promise.all(
-      orderedTodoIds.map((id, idx) =>
-        supabase!
+    const results = await Promise.all(
+      orderedTodoIds.map((id, idx) => {
+        const nextPrio = priorityUpdates?.[id];
+        const patch: Record<string, unknown> = {sort_order: idx};
+        if (typeof nextPrio === 'number') patch.priority = nextPrio;
+        return supabase!
           .from('todos')
-          .update({sort_order: idx})
+          .update(patch)
           .eq('id', id)
-          .eq('user_id', user.id)
-      )
+          .eq('user_id', user.id);
+      })
     );
+
+    const missingCol = results.find((r) => r.error && isMissingSchemaError(r.error));
+    if (missingCol && priorityUpdates) {
+      setSchemaNeedsMigration(true);
+      for (const [tid, prio] of Object.entries(priorityUpdates)) {
+        writeTodoExtrasFallback(tid, {priority: prio});
+      }
+      await Promise.all(
+        orderedTodoIds.map((id, idx) =>
+          supabase!
+            .from('todos')
+            .update({sort_order: idx})
+            .eq('id', id)
+            .eq('user_id', user.id)
+        )
+      );
+    }
   };
 
   const reassignTodo = async (
@@ -1626,28 +1841,40 @@ export function usePlannerData() {
     if (error) throw error;
   };
 
-  const reorderCustomListItems = async (orderedIds: string[]) => {
+  const reorderCustomListItems = async (
+    orderedIds: string[],
+    priorityUpdates?: Record<string, TodoPriority>
+  ) => {
     if (!supabase || !user || orderedIds.length === 0) return;
     const orderMap = new Map<string, number>();
     orderedIds.forEach((id, idx) => orderMap.set(id, idx));
 
     setData((prev) => {
-      const nextItems = prev.customListItems.map((it) =>
-        orderMap.has(it.id) ? {...it, sort_order: orderMap.get(it.id)!} : it
-      );
+      const nextItems = prev.customListItems.map((it) => {
+        if (!orderMap.has(it.id)) return it;
+        const nextPrio = priorityUpdates?.[it.id];
+        return {
+          ...it,
+          sort_order: orderMap.get(it.id)!,
+          ...(typeof nextPrio === 'number' ? {priority: nextPrio} : {}),
+        };
+      });
       if (schemaNeedsMigration) writeCustomListsFallback(prev.customLists, nextItems);
       return {...prev, customListItems: nextItems};
     });
 
     if (schemaNeedsMigration) return;
     await Promise.all(
-      orderedIds.map((id, idx) =>
-        supabase!
+      orderedIds.map((id, idx) => {
+        const nextPrio = priorityUpdates?.[id];
+        const patch: Record<string, unknown> = {sort_order: idx};
+        if (typeof nextPrio === 'number') patch.priority = nextPrio;
+        return supabase!
           .from('custom_list_items')
-          .update({sort_order: idx})
+          .update(patch)
           .eq('id', id)
-          .eq('user_id', user.id)
-      )
+          .eq('user_id', user.id);
+      })
     );
   };
 
@@ -1721,6 +1948,9 @@ export function usePlannerData() {
     updateCategory,
     deleteCategory,
     saveEvent,
+    updateEventDetails,
+    addEventAttachment,
+    deleteEventAttachment,
     moveOrResizeOccurrence,
     setEventCancelled,
     updateEventRecurrence,

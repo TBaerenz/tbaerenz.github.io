@@ -13,13 +13,14 @@ import {
   AttachmentPreviewModal,
   isImageAttachment,
 } from './components/AttachmentPreviewModal';
+import {AttachmentsModal} from './components/AttachmentsModal';
 import {AuthGate} from './components/AuthGate';
 import {DayView} from './components/DayView';
 import {DeleteChoiceModal} from './components/DeleteChoiceModal';
-import {EventModal} from './components/EventModal';
 import {EventRecurrenceModal} from './components/EventRecurrenceModal';
 import {ListsView} from './components/ListsView';
 import {PWAInstallButton} from './components/PWAInstallButton';
+import {QuickCreateEventModal} from './components/QuickCreateEventModal';
 import {RecurrenceEditor} from './components/RecurrenceEditor';
 import {SeriesScopeModal} from './components/SeriesScopeModal';
 import {SettingsView} from './components/SettingsView';
@@ -50,24 +51,28 @@ export default function App() {
   );
   const [focusedOccurrenceKey, setFocusedOccurrenceKey] = useState<string | null>(null);
 
-  // Event Editor Modal state
+  // Quick-create event modal & attachments modal state (EventModal dissolved)
   const [modalOpen, setModalOpen] = useState(false);
   const [modalDate, setModalDate] = useState<string>(selectedDate);
   const [modalStartTime, setModalStartTime] = useState<string>('09:00');
   const [modalEndTime, setModalEndTime] = useState<string>('10:00');
-  const [editingOcc, setEditingOcc] = useState<EventOccurrence | null>(null);
+  const [attachmentsOccKey, setAttachmentsOccKey] = useState<string | null>(null);
   const [recurrenceModalOcc, setRecurrenceModalOcc] =
     useState<EventOccurrence | null>(null);
   const [deleteModalOcc, setDeleteModalOcc] = useState<EventOccurrence | null>(
     null
   );
 
-  // Pending Drag/Resize confirmation for recurring events
+  // Pending Drag/Resize or Title confirmation for recurring events
   const [pendingMove, setPendingMove] = useState<{
     event: CalendarEvent;
     originalDate: string;
     newStartIso: string;
     newEndIso: string;
+  } | null>(null);
+  const [pendingTitleEdit, setPendingTitleEdit] = useState<{
+    occ: EventOccurrence;
+    title: string;
   } | null>(null);
 
   // Loose Todo Recurrence Modal state
@@ -121,6 +126,14 @@ export default function App() {
     [planner.data, visibleDates]
   );
 
+  const attachmentsModalOcc = useMemo(
+    () =>
+      attachmentsOccKey
+        ? occurrences.find((o) => o.occurrenceKey === attachmentsOccKey) || null
+        : null,
+    [occurrences, attachmentsOccKey]
+  );
+
   if (!planner.isConfigured || !planner.user) {
     return (
       <AuthGate
@@ -137,16 +150,25 @@ export default function App() {
     startTime = '09:00',
     endTime = '10:00'
   ) => {
-    setEditingOcc(null);
     setModalDate(dateStr);
     setModalStartTime(startTime);
     setModalEndTime(endTime);
     setModalOpen(true);
   };
 
-  const openEditEventModal = (occ: EventOccurrence) => {
-    setEditingOcc(occ);
-    setModalOpen(true);
+  const handleUpdateEventDetails = async (
+    occ: EventOccurrence,
+    patch: {
+      title?: string;
+      category_id?: string | null;
+      custom_color?: string | null;
+    }
+  ) => {
+    if (occ.isRecurring && typeof patch.title === 'string') {
+      setPendingTitleEdit({occ, title: patch.title});
+      return;
+    }
+    await planner.updateEventDetails(occ.event, occ.originalDate, 'series', patch);
   };
 
   const handleMoveOrResize = (
@@ -247,6 +269,7 @@ export default function App() {
                 selectedDate={selectedDate}
                 onSelectDate={setSelectedDate}
                 occurrences={occurrences}
+                categories={planner.data.categories}
                 allTodos={planner.data.todos}
                 completions={planner.data.completions}
                 onOpenDay={(dateStr, focusKey) => {
@@ -257,7 +280,8 @@ export default function App() {
                 onSwitchView={setViewMode}
                 onCreateNewEvent={() => openNewEventModal(selectedDate, '09:00', '10:00')}
                 onCreateEventAt={openNewEventModal}
-                onEditEvent={openEditEventModal}
+                onUpdateEventDetails={handleUpdateEventDetails}
+                onOpenEventAttachments={(occ) => setAttachmentsOccKey(occ.occurrenceKey)}
                 onOpenEventRecurrence={setRecurrenceModalOcc}
                 onRequestDeleteEvent={setDeleteModalOcc}
                 onCreateSubEvent={planner.createSubEvent}
@@ -278,10 +302,12 @@ export default function App() {
                 focusedOccurrenceKey={focusedOccurrenceKey}
                 onFocusOccurrence={setFocusedOccurrenceKey}
                 occurrences={occurrences}
+                categories={planner.data.categories}
                 allTodos={planner.data.todos}
                 completions={planner.data.completions}
                 onCreateEventAt={openNewEventModal}
-                onEditEvent={openEditEventModal}
+                onUpdateEventDetails={handleUpdateEventDetails}
+                onOpenEventAttachments={(occ) => setAttachmentsOccKey(occ.occurrenceKey)}
                 onOpenEventRecurrence={setRecurrenceModalOcc}
                 onRequestDeleteEvent={setDeleteModalOcc}
                 onCreateSubEvent={planner.createSubEvent}
@@ -399,19 +425,24 @@ export default function App() {
         </div>
       )}
 
-      {/* Event Editor Modal */}
-      <EventModal
+      {/* Lightweight New Event Modal */}
+      <QuickCreateEventModal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         categories={planner.data.categories}
-        completions={planner.data.completions}
         initialDate={modalDate}
         initialStartTime={modalStartTime}
         initialEndTime={modalEndTime}
-        editingOccurrence={editingOcc}
-        onSave={planner.saveEvent}
-        onSetTodoCompleted={planner.setTodoCompleted}
+        onCreate={planner.saveEvent}
+      />
+
+      {/* Event Attachments & Links Modal (triggered via Paperclip button) */}
+      <AttachmentsModal
+        occurrence={attachmentsModalOcc}
+        onClose={() => setAttachmentsOccKey(null)}
         onOpenAttachment={handleOpenAttachment}
+        onAddAttachment={planner.addEventAttachment}
+        onDeleteAttachment={planner.deleteEventAttachment}
       />
 
       {/* Event Recurrence Modal */}
@@ -458,21 +489,33 @@ export default function App() {
         onDownload={planner.downloadAttachment}
       />
 
-      {/* Recurring Move/Resize Confirmation Modal */}
+      {/* Recurring Move/Resize or Title Confirmation Modal */}
       <SeriesScopeModal
-        isOpen={Boolean(pendingMove)}
-        title={pendingMove?.event.title || ''}
-        onCancel={() => setPendingMove(null)}
-        onChoose={async (scope) => {
-          if (!pendingMove) return;
-          await planner.moveOrResizeOccurrence(
-            pendingMove.event,
-            pendingMove.originalDate,
-            pendingMove.newStartIso,
-            pendingMove.newEndIso,
-            scope
-          );
+        isOpen={Boolean(pendingMove || pendingTitleEdit)}
+        title={pendingMove?.event.title || pendingTitleEdit?.occ.title || ''}
+        onCancel={() => {
           setPendingMove(null);
+          setPendingTitleEdit(null);
+        }}
+        onChoose={async (scope) => {
+          if (pendingMove) {
+            await planner.moveOrResizeOccurrence(
+              pendingMove.event,
+              pendingMove.originalDate,
+              pendingMove.newStartIso,
+              pendingMove.newEndIso,
+              scope
+            );
+            setPendingMove(null);
+          } else if (pendingTitleEdit) {
+            await planner.updateEventDetails(
+              pendingTitleEdit.occ.event,
+              pendingTitleEdit.occ.originalDate,
+              scope,
+              {title: pendingTitleEdit.title}
+            );
+            setPendingTitleEdit(null);
+          }
         }}
       />
 

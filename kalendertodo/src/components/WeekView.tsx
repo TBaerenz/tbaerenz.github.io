@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowRightLeft,
   Check,
@@ -9,10 +9,11 @@ import {
   FileText,
   ListPlus,
   ListTodo,
+  Palette,
+  Paperclip,
   Plus,
   Repeat,
   RotateCw,
-  Settings2,
   Star,
   Trash2,
   X,
@@ -20,6 +21,7 @@ import {
 import type {
   AttachmentItem,
   CalendarEvent,
+  Category,
   EventOccurrence,
   TodoCompletion,
   TodoItem,
@@ -48,18 +50,28 @@ import {
   isTodoCompletedOnDate,
   nextTodoPriority,
 } from '../utils/recurrence';
+import {ColorWheel} from './ColorWheel';
 
 interface WeekViewProps {
   selectedDate: string;
   onSelectDate: (dateStr: string) => void;
   occurrences: EventOccurrence[];
+  categories: Category[];
   allTodos: TodoItem[];
   completions: TodoCompletion[];
   onOpenDay: (dateStr: string, focusOccurrenceKey?: string) => void;
   onSwitchView?: (view: ViewMode) => void;
   onCreateNewEvent?: () => void;
   onCreateEventAt: (dateStr: string, startTime: string, endTime: string) => void;
-  onEditEvent: (occ: EventOccurrence) => void;
+  onUpdateEventDetails: (
+    occ: EventOccurrence,
+    patch: {
+      title?: string;
+      category_id?: string | null;
+      custom_color?: string | null;
+    }
+  ) => Promise<void>;
+  onOpenEventAttachments: (occ: EventOccurrence) => void;
   onOpenEventRecurrence: (occ: EventOccurrence) => void;
   onRequestDeleteEvent: (occ: EventOccurrence) => void;
   onCreateSubEvent: (
@@ -153,13 +165,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
   selectedDate,
   onSelectDate,
   occurrences,
+  categories,
   allTodos,
   completions,
   onOpenDay,
   onSwitchView,
   onCreateNewEvent,
   onCreateEventAt,
-  onEditEvent,
+  onUpdateEventDetails,
+  onOpenEventAttachments,
   onOpenEventRecurrence,
   onRequestDeleteEvent,
   onCreateSubEvent,
@@ -265,31 +279,38 @@ export const WeekView: React.FC<WeekViewProps> = ({
   const [drag, setDrag] = useState<DragInteraction | null>(null);
   const [pointerActive, setPointerActive] = useState(false);
 
-  const openDayTimerRef = useRef<number | null>(null);
-  const lastTouchTapRef = useRef<{occKey: string; time: number} | null>(null);
+  // Inline event detail editing (dissolved EventModal)
+  const [editingTitleOccKey, setEditingTitleOccKey] = useState<string | null>(null);
+  const [editingTitleVal, setEditingTitleVal] = useState('');
+  const [editingTimeOccKey, setEditingTimeOccKey] = useState<string | null>(null);
+  const [editingStartVal, setEditingStartVal] = useState('');
+  const [editingEndVal, setEditingEndVal] = useState('');
+  const [editingCatOccKey, setEditingCatOccKey] = useState<string | null>(null);
+  const [showInlineColorWheel, setShowInlineColorWheel] = useState(false);
 
-  const scheduleOpenDayOrEdit = (occ: EventOccurrence, pointerType: string) => {
-    if (pointerType === 'touch') {
-      const now = Date.now();
-      if (
-        lastTouchTapRef.current &&
-        lastTouchTapRef.current.occKey === occ.occurrenceKey &&
-        now - lastTouchTapRef.current.time < 280
-      ) {
-        if (openDayTimerRef.current) {
-          window.clearTimeout(openDayTimerRef.current);
-          openDayTimerRef.current = null;
-        }
-        lastTouchTapRef.current = null;
-        onEditEvent(occ);
-        return;
-      }
-      lastTouchTapRef.current = {occKey: occ.occurrenceKey, time: now};
+  const [recentlyMovedTodoId, setRecentlyMovedTodoId] = useState<string | null>(null);
+  const recentMoveTimerRef = useRef<number | null>(null);
+  const markRecentlyMoved = useCallback((todoId: string) => {
+    setRecentlyMovedTodoId(todoId);
+    if (recentMoveTimerRef.current) {
+      window.clearTimeout(recentMoveTimerRef.current);
     }
+    recentMoveTimerRef.current = window.setTimeout(() => {
+      setRecentlyMovedTodoId((prev) => (prev === todoId ? null : prev));
+    }, 1800);
+  }, []);
 
+  const openDayTimerRef = useRef<number | null>(null);
+
+  const cancelOpenDayTimer = useCallback(() => {
     if (openDayTimerRef.current) {
       window.clearTimeout(openDayTimerRef.current);
+      openDayTimerRef.current = null;
     }
+  }, []);
+
+  const scheduleOpenDay = (occ: EventOccurrence) => {
+    cancelOpenDayTimer();
     openDayTimerRef.current = window.setTimeout(() => {
       openDayTimerRef.current = null;
       onOpenDay(occ.displayDate, occ.occurrenceKey);
@@ -299,6 +320,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   useEffect(() => {
     return () => {
       if (openDayTimerRef.current) window.clearTimeout(openDayTimerRef.current);
+      if (recentMoveTimerRef.current) window.clearTimeout(recentMoveTimerRef.current);
     };
   }, []);
 
@@ -337,7 +359,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
   // Close all popovers on click outside or Escape
   useEffect(() => {
     const hasOpenPopover = Boolean(
-      popout || quickAdd || subQuickAdd || openLooseDay || assignPickerTodoId
+      popout ||
+        quickAdd ||
+        subQuickAdd ||
+        openLooseDay ||
+        assignPickerTodoId ||
+        editingTimeOccKey ||
+        editingCatOccKey
     );
     if (!hasOpenPopover) return;
 
@@ -356,6 +384,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
       setSubQuickAdd(null);
       setOpenLooseDay(null);
       setAssignPickerTodoId(null);
+      setEditingTimeOccKey(null);
+      setEditingCatOccKey(null);
+      setShowInlineColorWheel(false);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -366,6 +397,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
         setSubQuickAdd(null);
         setOpenLooseDay(null);
         setAssignPickerTodoId(null);
+        setEditingTitleOccKey(null);
+        setEditingTimeOccKey(null);
+        setEditingCatOccKey(null);
+        setShowInlineColorWheel(false);
       }
     };
 
@@ -375,7 +410,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
       document.removeEventListener('pointerdown', handleDocPointerDown, true);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [popout, quickAdd, subQuickAdd, openLooseDay, assignPickerTodoId]);
+  }, [
+    popout,
+    quickAdd,
+    subQuickAdd,
+    openLooseDay,
+    assignPickerTodoId,
+    editingTimeOccKey,
+    editingCatOccKey,
+  ]);
 
   const occurrencesByDate = useMemo(() => {
     const map = new Map<string, EventOccurrence[]>();
@@ -599,7 +642,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         pendingTouchEventTapRef.current = null;
         setPointerActive(false);
         if (!tap.moved) {
-          scheduleOpenDayOrEdit(tap.occ, 'touch');
+          scheduleOpenDay(tap.occ);
         }
         return;
       }
@@ -634,7 +677,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         return;
       } else if (activeDrag.mode === 'move') {
         if (!activeDrag.hasMoved) {
-          scheduleOpenDayOrEdit(activeDrag.occ, 'mouse');
+          scheduleOpenDay(activeDrag.occ);
         } else {
           const targetDate = displayedDates[activeDrag.currentDayIndex];
           if (targetDate) {
@@ -1159,13 +1202,24 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   if (e.button !== 0) return;
                   if ((e.target as HTMLElement).closest('[data-event-block="true"]')) return;
                   if ((e.target as HTMLElement).closest('[data-week-popover="true"]')) return;
-                  if (popout || quickAdd || subQuickAdd || openLooseDay || assignPickerTodoId) {
+                  if (
+                    popout ||
+                    quickAdd ||
+                    subQuickAdd ||
+                    openLooseDay ||
+                    assignPickerTodoId ||
+                    editingTimeOccKey ||
+                    editingCatOccKey
+                  ) {
                     setPopout(null);
                     setPopoutShowDone(false);
                     setQuickAdd(null);
                     setSubQuickAdd(null);
                     setOpenLooseDay(null);
                     setAssignPickerTodoId(null);
+                    setEditingTimeOccKey(null);
+                    setEditingCatOccKey(null);
+                    setShowInlineColorWheel(false);
                     return;
                   }
                   const startM = yToMinutes(e.clientX, e.clientY);
@@ -1308,11 +1362,41 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     quickAdd?.occurrenceKey === occ.occurrenceKey ? quickAdd : null;
                   const activeSubQuickAddForThis =
                     subQuickAdd?.occurrenceKey === occ.occurrenceKey ? subQuickAdd : null;
+                  const isEditingTitle = editingTitleOccKey === occ.occurrenceKey;
+                  const isEditingTime = editingTimeOccKey === occ.occurrenceKey;
+                  const isEditingCat = editingCatOccKey === occ.occurrenceKey;
 
                   const popoutLeftSide = dayIndex >= Math.max(1, displayedDates.length - 2);
                   const hasAnyPopoverForThis = Boolean(
-                    activePopoutForThis || activeQuickAddForThis || activeSubQuickAddForThis
+                    activePopoutForThis ||
+                      activeQuickAddForThis ||
+                      activeSubQuickAddForThis ||
+                      isEditingTitle ||
+                      isEditingTime ||
+                      isEditingCat
                   );
+
+                  const commitTitleEdit = async () => {
+                    const trimmed = editingTitleVal.trim();
+                    setEditingTitleOccKey(null);
+                    if (trimmed && trimmed !== occ.title) {
+                      await onUpdateEventDetails(occ, {title: trimmed});
+                    }
+                  };
+
+                  const commitTimeEdit = () => {
+                    setEditingTimeOccKey(null);
+                    if (!editingStartVal || !editingEndVal || editingEndVal <= editingStartVal) {
+                      return;
+                    }
+                    const newStartIso = dateAndTimeToIso(occ.displayDate, editingStartVal);
+                    const newEndIso = dateAndTimeToIso(occ.displayDate, editingEndVal);
+                    const oldStartStr = minutesToTimeStr(occ.startMinutes);
+                    const oldEndStr = minutesToTimeStr(occ.endMinutes);
+                    if (editingStartVal !== oldStartStr || editingEndVal !== oldEndStr) {
+                      onMoveOrResize(occ.event, occ.originalDate, newStartIso, newEndIso);
+                    }
+                  };
 
                   return (
                     <div
@@ -1331,17 +1415,8 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         zIndex: hasAnyPopoverForThis ? 40 : 10 + occ.layoutZOffset,
                       }}
                     >
-                      {/* Main Event Card — Compact Row 1 space sharing + direct Settings/Repeat/Delete/+Sub */}
+                      {/* Main Event Card — Inline Title/Time/Category double-click + Paperclip/Repeat/Delete/+Sub */}
                       <div
-                        onDoubleClick={(e) => {
-                          if ((e.target as HTMLElement).closest('[data-no-drag="true"]')) return;
-                          e.stopPropagation();
-                          if (openDayTimerRef.current) {
-                            window.clearTimeout(openDayTimerRef.current);
-                            openDayTimerRef.current = null;
-                          }
-                          onEditEvent(occ);
-                        }}
                         className={`relative flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-lg border shadow-xs transition-shadow hover:shadow-md ${
                           isCompact ? 'justify-center px-1.5 py-0 sm:px-2' : 'px-1.5 py-0.5 sm:px-2 sm:py-1'
                         }`}
@@ -1384,27 +1459,84 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           });
                         }}
                       >
-                        {/* Row 1: Title + (when vertically compact) inline time & todo counter if horizontal space exists + direct action buttons */}
+                        {/* Row 1: Category dot (compact) + inline editable Title + meta + direct buttons */}
                         <div className="flex w-full items-center justify-between gap-1">
                           <div className="flex min-w-0 flex-1 items-baseline gap-1 overflow-hidden">
-                            <span
-                              className={`text-[11px] font-semibold leading-tight sm:text-xs ${
-                                occ.isCancelled ? 'line-through' : ''
-                              } ${!isCompact && heightPx >= 46 ? 'line-clamp-2' : 'truncate'}`}
-                              style={{flex: '0 1 auto', minWidth: 0}}
-                            >
-                              {occ.title}
-                            </span>
-
                             {isCompact && (
+                              <span
+                                data-week-popover-trigger="true"
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  cancelOpenDayTimer();
+                                  setEditingCatOccKey(
+                                    isEditingCat ? null : occ.occurrenceKey
+                                  );
+                                  setShowInlineColorWheel(false);
+                                }}
+                                className="h-2 w-2 shrink-0 self-center rounded-full border border-white/50"
+                                style={{backgroundColor: occ.colorHex}}
+                                title="Doppelklick: Kategorie / Farbe ändern"
+                              />
+                            )}
+                            {isEditingTitle ? (
+                              <input
+                                type="text"
+                                data-no-drag="true"
+                                autoFocus
+                                value={editingTitleVal}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) => setEditingTitleVal(e.target.value)}
+                                onBlur={() => void commitTitleEdit()}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void commitTitleEdit();
+                                  } else if (e.key === 'Escape') {
+                                    setEditingTitleOccKey(null);
+                                  }
+                                }}
+                                className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-1 py-0 text-[11px] font-semibold text-slate-900 outline-none focus:border-blue-500 sm:text-xs"
+                              />
+                            ) : (
+                              <span
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  cancelOpenDayTimer();
+                                  setEditingTitleVal(occ.title);
+                                  setEditingTitleOccKey(occ.occurrenceKey);
+                                }}
+                                className={`text-[11px] font-semibold leading-tight sm:text-xs ${
+                                  occ.isCancelled ? 'line-through' : ''
+                                } ${!isCompact && heightPx >= 46 ? 'line-clamp-2' : 'truncate'}`}
+                                style={{flex: '0 1 auto', minWidth: 0}}
+                                title="Doppelklick: Titel bearbeiten"
+                              >
+                                {occ.title}
+                              </span>
+                            )}
+
+                            {isCompact && !isEditingTitle && (
                               <>
                                 <span
+                                  data-week-popover-trigger="true"
+                                  onDoubleClick={(e) => {
+                                    e.stopPropagation();
+                                    cancelOpenDayTimer();
+                                    setEditingStartVal(minutesToTimeStr(occ.startMinutes));
+                                    setEditingEndVal(
+                                      minutesToTimeStr(occ.endMinutes) === '24:00'
+                                        ? '23:59'
+                                        : minutesToTimeStr(occ.endMinutes)
+                                    );
+                                    setEditingTimeOccKey(occ.occurrenceKey);
+                                  }}
                                   className="font-mono-tabular truncate text-[9px] leading-none sm:text-[10px]"
                                   style={{
                                     color: cardMutedText,
                                     flex: '0 1000 auto',
                                     minWidth: 0,
                                   }}
+                                  title="Doppelklick: Uhrzeit ändern"
                                 >
                                   {minutesToTimeStr(occ.startMinutes)}–
                                   {minutesToTimeStr(effectiveEndMinutes)}
@@ -1461,6 +1593,27 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                onOpenEventAttachments(occ);
+                              }}
+                              className={`inline-flex items-center rounded p-0.5 transition-opacity hover:bg-black/15 ${
+                                occ.attachments.length > 0
+                                  ? 'opacity-95'
+                                  : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
+                              }`}
+                              title="Anhänge & Links verwalten"
+                              aria-label="Anhänge & Links"
+                            >
+                              <Paperclip className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                              {occ.attachments.length > 0 && (
+                                <span className="font-mono-tabular ml-0.5 text-[8px] font-bold">
+                                  {occ.attachments.length}
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 onOpenEventRecurrence(occ);
                               }}
                               className={`rounded p-0.5 transition-opacity hover:bg-black/15 ${
@@ -1472,22 +1625,6 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               aria-label="Wiederholung"
                             >
                               <Repeat className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onEditEvent(occ);
-                              }}
-                              className={`rounded p-0.5 transition-opacity hover:bg-black/15 ${
-                                isCompact
-                                  ? 'opacity-85 hover:opacity-100'
-                                  : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100'
-                              }`}
-                              title="Termineinstellungen öffnen"
-                              aria-label="Termin bearbeiten"
-                            >
-                              <Settings2 className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
                             </button>
                             <button
                               type="button"
@@ -1511,9 +1648,47 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             style={{color: cardMutedText}}
                           >
                             <div className="flex min-w-0 items-center gap-1 truncate">
-                              <span className="font-mono-tabular">
+                              <span
+                                data-week-popover-trigger="true"
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  cancelOpenDayTimer();
+                                  setEditingStartVal(minutesToTimeStr(occ.startMinutes));
+                                  setEditingEndVal(
+                                    minutesToTimeStr(occ.endMinutes) === '24:00'
+                                      ? '23:59'
+                                      : minutesToTimeStr(occ.endMinutes)
+                                  );
+                                  setEditingTimeOccKey(occ.occurrenceKey);
+                                }}
+                                className="font-mono-tabular cursor-text rounded hover:bg-black/10"
+                                title="Doppelklick: Uhrzeit ändern"
+                              >
                                 {minutesToTimeStr(occ.startMinutes)}–
                                 {minutesToTimeStr(effectiveEndMinutes)}
+                              </span>
+                              <span
+                                data-week-popover-trigger="true"
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  cancelOpenDayTimer();
+                                  setEditingCatOccKey(
+                                    isEditingCat ? null : occ.occurrenceKey
+                                  );
+                                  setShowInlineColorWheel(false);
+                                }}
+                                className="inline-flex cursor-pointer items-center gap-0.5 rounded px-0.5 hover:bg-black/10"
+                                title="Doppelklick: Kategorie / Farbe ändern"
+                              >
+                                <span
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full border border-white/40"
+                                  style={{backgroundColor: occ.colorHex}}
+                                />
+                                {occ.categoryName && (
+                                  <span className="hidden truncate sm:inline">
+                                    {occ.categoryName}
+                                  </span>
+                                )}
                               </span>
                               {occ.todos.length > 0 && (
                                 <span className="font-mono-tabular">
@@ -1587,6 +1762,49 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               <ListPlus className="h-2.5 w-2.5" />
                             </button>
                           </div>
+                        )}
+
+                        {/* Inline sub-event creation directly inside spacious event blocks */}
+                        {activeSubQuickAddForThis && heightPx >= 110 && (
+                          <form
+                            data-no-drag="true"
+                            data-week-popover="true"
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-1 space-y-1 rounded-md border border-black/15 bg-white/95 p-1.5 text-slate-900 shadow-sm"
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              if (!activeSubQuickAddForThis.title.trim()) return;
+                              await onCreateSubEvent(
+                                occ.event.id,
+                                activeSubQuickAddForThis.title.trim(),
+                                activeSubQuickAddForThis.startTime || undefined,
+                                activeSubQuickAddForThis.endTime || undefined
+                              );
+                              setSubQuickAdd(null);
+                            }}
+                          >
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                autoFocus
+                                value={activeSubQuickAddForThis.title}
+                                onChange={(e) =>
+                                  setSubQuickAdd((prev) =>
+                                    prev ? {...prev, title: e.target.value} : prev
+                                  )
+                                }
+                                placeholder="Untertermin..."
+                                className="min-w-0 flex-1 rounded border border-slate-200 px-1.5 py-0.5 text-[11px] outline-none focus:border-blue-500"
+                              />
+                              <button
+                                type="submit"
+                                disabled={!activeSubQuickAddForThis.title.trim()}
+                                className="rounded bg-slate-900 p-1 text-white disabled:opacity-40"
+                              >
+                                <Plus className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </form>
                         )}
 
                         {heightPx >= 70 && occ.subEvents.length > 0 && (
@@ -1710,14 +1928,152 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         </button>
                       </div>
 
-                      {/* Quick-Add Sub-Event Popover */}
-                      {activeSubQuickAddForThis && (
+                      {/* Inline Time Editor (double-click on time) */}
+                      {isEditingTime && (
+                        <form
+                          data-no-drag="true"
+                          data-week-popover="true"
+                          onClick={(e) => e.stopPropagation()}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            commitTimeEdit();
+                          }}
+                          className={`absolute top-full z-50 mt-1 flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-900 shadow-2xl ${
+                            popoutLeftSide ? 'right-0' : 'left-0'
+                          }`}
+                        >
+                          <input
+                            type="time"
+                            step={60}
+                            autoFocus
+                            value={editingStartVal}
+                            onChange={(e) => setEditingStartVal(e.target.value)}
+                            className="font-mono-tabular rounded-lg border border-slate-200 px-1.5 py-1 text-[11px] outline-none focus:border-blue-500"
+                            aria-label="Startzeit"
+                          />
+                          <span className="text-slate-400">–</span>
+                          <input
+                            type="time"
+                            step={60}
+                            value={editingEndVal}
+                            onChange={(e) => setEditingEndVal(e.target.value)}
+                            className="font-mono-tabular rounded-lg border border-slate-200 px-1.5 py-1 text-[11px] outline-none focus:border-blue-500"
+                            aria-label="Endzeit"
+                          />
+                          <button
+                            type="submit"
+                            className="rounded-lg bg-slate-900 p-1.5 text-white hover:bg-slate-800"
+                            title="Uhrzeit übernehmen"
+                          >
+                            <Check className="h-3 w-3" />
+                          </button>
+                        </form>
+                      )}
+
+                      {/* Inline Category & Color Picker (double-click on category) */}
+                      {isEditingCat && (
                         <div
                           data-no-drag="true"
                           data-week-popover="true"
                           onClick={(e) => e.stopPropagation()}
-                          className={`absolute top-0 z-50 w-64 rounded-xl border bg-white p-3 shadow-2xl ${
-                            popoutLeftSide ? 'right-full mr-2' : 'left-full ml-3.5'
+                          className={`absolute top-full z-50 mt-1 w-56 rounded-xl border border-slate-200 bg-white p-2.5 text-xs text-slate-900 shadow-2xl ${
+                            popoutLeftSide ? 'right-0' : 'left-0'
+                          }`}
+                        >
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <span className="text-[11px] font-semibold text-slate-600">
+                              Kategorie &amp; Farbe
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setShowInlineColorWheel((v) => !v)}
+                                className="rounded p-1 text-slate-500 hover:bg-slate-100"
+                                title="Farbenrad"
+                              >
+                                <Palette className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCatOccKey(null);
+                                  setShowInlineColorWheel(false);
+                                }}
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {categories.map((cat) => {
+                              const active =
+                                occ.event.category_id === cat.id && !occ.event.custom_color;
+                              return (
+                                <button
+                                  key={cat.id}
+                                  type="button"
+                                  onClick={async () => {
+                                    await onUpdateEventDetails(occ, {
+                                      category_id: cat.id,
+                                      custom_color: null,
+                                    });
+                                    setEditingCatOccKey(null);
+                                    setShowInlineColorWheel(false);
+                                  }}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium ${
+                                    active
+                                      ? 'border-slate-900 bg-slate-900 text-white'
+                                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <span
+                                    className="h-2.5 w-2.5 rounded-full"
+                                    style={{backgroundColor: cat.color}}
+                                  />
+                                  <span>{cat.name}</span>
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onUpdateEventDetails(occ, {
+                                  category_id: null,
+                                  custom_color: null,
+                                });
+                                setEditingCatOccKey(null);
+                              }}
+                              className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                            >
+                              Keine
+                            </button>
+                          </div>
+                          {showInlineColorWheel && (
+                            <div className="mt-2.5 flex justify-center border-t border-slate-100 pt-2">
+                              <ColorWheel
+                                value={occ.event.custom_color || occ.colorHex}
+                                onChange={(hex) =>
+                                  void onUpdateEventDetails(occ, {
+                                    category_id: null,
+                                    custom_color: hex,
+                                  })
+                                }
+                                size={120}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Quick-Add Sub-Event Popover (for compact cards, anchored cleanly within viewport bounds) */}
+                      {activeSubQuickAddForThis && heightPx < 110 && (
+                        <div
+                          data-no-drag="true"
+                          data-week-popover="true"
+                          onClick={(e) => e.stopPropagation()}
+                          className={`absolute top-full z-50 mt-1 w-60 rounded-xl border bg-white p-3 shadow-2xl ${
+                            popoutLeftSide ? 'right-0' : 'left-0'
                           }`}
                           style={{borderColor: theme.lightBorder}}
                         >
@@ -1801,14 +2157,14 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         </div>
                       )}
 
-                      {/* Quick-Add Todo Popover */}
+                      {/* Quick-Add Todo Popover (anchored cleanly within column bounds so screen never shifts) */}
                       {activeQuickAddForThis && (
                         <div
                           data-no-drag="true"
                           data-week-popover="true"
                           onClick={(e) => e.stopPropagation()}
-                          className={`absolute top-0 z-50 w-64 rounded-xl border bg-white p-3 shadow-2xl ${
-                            popoutLeftSide ? 'right-full mr-2' : 'left-full ml-3.5'
+                          className={`absolute top-full z-50 mt-1 w-64 rounded-xl border bg-white p-3 shadow-2xl ${
+                            popoutLeftSide ? 'right-0' : 'left-0'
                           }`}
                           style={{borderColor: theme.lightBorder}}
                         >
@@ -1960,7 +2316,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 assignPickerTodoId === `pop::${selectedTab.id}`;
                               return (
                                 <div
-                                  className="rounded-lg border p-2.5"
+                                  className={`rounded-lg border p-2.5 transition-all ${
+                                    recentlyMovedTodoId === selectedTab.id
+                                      ? 'ring-2 ring-blue-500 shadow-sm'
+                                      : ''
+                                  }`}
                                   style={{
                                     backgroundColor: theme.lightBg,
                                     borderColor: theme.lightBorder,
@@ -2031,13 +2391,14 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                           </button>
                                           <button
                                             type="button"
-                                            onClick={() =>
+                                            onClick={() => {
+                                              markRecentlyMoved(selectedTab.id);
                                               void onUpdateTodoFields(selectedTab.id, {
                                                 priority: nextTodoPriority(
                                                   selectedTab.todo.priority
                                                 ),
-                                              })
-                                            }
+                                              });
+                                            }}
                                             className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
                                               getPriorityMeta(selectedTab.todo.priority)
                                                 .className

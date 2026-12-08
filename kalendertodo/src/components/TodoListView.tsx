@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {motion} from 'motion/react';
 import {
   ArrowRightLeft,
@@ -152,6 +152,21 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
     () => new Set()
   );
   const [subtaskInputs, setSubtaskInputs] = useState<Record<string, string>>({});
+  const [recentlyMovedTodoId, setRecentlyMovedTodoId] = useState<string | null>(null);
+  const recentTimerRef = useRef<number | null>(null);
+  const markRecentlyMoved = useCallback((todoId: string) => {
+    setRecentlyMovedTodoId(todoId);
+    if (recentTimerRef.current) window.clearTimeout(recentTimerRef.current);
+    recentTimerRef.current = window.setTimeout(() => {
+      setRecentlyMovedTodoId((prev) => (prev === todoId ? null : prev));
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recentTimerRef.current) window.clearTimeout(recentTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!assignRowKey) return;
@@ -633,12 +648,16 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                   ).length;
                   const prioMeta = getPriorityMeta(row.todo.priority);
 
+                  const isRecent = recentlyMovedTodoId === row.todo.id;
+
                   return (
                     <motion.div
                       layout
                       transition={{type: 'spring', stiffness: 420, damping: 32}}
                       key={row.rowKey}
-                      className="relative px-4 py-3 hover:bg-slate-50/80"
+                      className={`relative px-4 py-3 transition-colors hover:bg-slate-50/80 ${
+                        isRecent ? 'bg-blue-50/90 ring-2 ring-inset ring-blue-500' : ''
+                      }`}
                     >
                       <div className="flex min-h-[44px] items-center justify-between gap-2.5">
                         <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -748,11 +767,12 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
 
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              markRecentlyMoved(row.todo.id);
                               void onUpdateTodoFields(row.todo.id, {
                                 priority: nextTodoPriority(row.todo.priority),
-                              })
-                            }
+                              });
+                            }}
                             className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${prioMeta.className}`}
                             title="Priorität wechseln (Niedrig → Mittel → Hoch)"
                             aria-label="Priorität ändern"
