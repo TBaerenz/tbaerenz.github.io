@@ -33,6 +33,35 @@ const EMPTY_DATA: PlannerDataState = {
 
 const CUSTOM_LISTS_FALLBACK_KEY = 'kalendertodo-custom-lists-v1';
 const TODO_EXTRAS_FALLBACK_KEY = 'kalendertodo-todo-extras-v1';
+const CANCELLED_EVENTS_FALLBACK_KEY = 'kalendertodo-cancelled-events-v1';
+
+interface CancelledEventsFallback {
+  events: Record<string, boolean>;
+  exceptions: Record<string, boolean>; // `${eventId}::${occurrenceDate}` -> cancelled
+}
+
+function readCancelledEventsFallback(): CancelledEventsFallback {
+  try {
+    const raw = localStorage.getItem(CANCELLED_EVENTS_FALLBACK_KEY);
+    if (!raw) return {events: {}, exceptions: {}};
+    const parsed = JSON.parse(raw);
+    return {
+      events: parsed?.events && typeof parsed.events === 'object' ? parsed.events : {},
+      exceptions:
+        parsed?.exceptions && typeof parsed.exceptions === 'object' ? parsed.exceptions : {},
+    };
+  } catch {
+    return {events: {}, exceptions: {}};
+  }
+}
+
+function writeCancelledEventsFallback(next: CancelledEventsFallback) {
+  try {
+    localStorage.setItem(CANCELLED_EVENTS_FALLBACK_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface TodoExtraFallback {
   priority?: TodoPriority;
@@ -96,7 +125,10 @@ function isMissingSchemaError(err: unknown): boolean {
     message.includes('schema cache') ||
     message.includes('custom_lists') ||
     message.includes('custom_list_items') ||
-    (message.includes('column') && (message.includes('priority') || message.includes('subtasks')))
+    (message.includes('column') &&
+      (message.includes('priority') ||
+        message.includes('subtasks') ||
+        message.includes('is_cancelled')))
   );
 }
 
@@ -365,10 +397,58 @@ export function usePlannerData() {
         setSchemaNeedsMigration(true);
       }
 
+      const cancelledFb = readCancelledEventsFallback();
+      const rawEvents = (evRes.data || []) as Array<CalendarEvent & Record<string, unknown>>;
+      const normalizedEvents: CalendarEvent[] = rawEvents.map((ev) => ({
+        ...ev,
+        is_cancelled:
+          typeof ev.is_cancelled === 'boolean'
+            ? ev.is_cancelled
+            : Boolean(cancelledFb.events[ev.id]),
+      }));
+
+      const rawExceptions = (exRes.data || []) as Array<EventException & Record<string, unknown>>;
+      const normalizedExceptions: EventException[] = rawExceptions.map((ex) => {
+        const fbKey = `${ex.event_id}::${ex.occurrence_date}`;
+        const hasFb = Object.prototype.hasOwnProperty.call(cancelledFb.exceptions, fbKey);
+        return {
+          ...ex,
+          is_cancelled:
+            typeof ex.is_cancelled === 'boolean' || ex.is_cancelled === null
+              ? ex.is_cancelled
+              : hasFb
+                ? cancelledFb.exceptions[fbKey]
+                : null,
+        };
+      });
+
+      // Merge virtual fallback exception entries when occurrence has no DB exception row yet
+      const existingExKeys = new Set(
+        normalizedExceptions.map((ex) => `${ex.event_id}::${ex.occurrence_date}`)
+      );
+      for (const [fbKey, fbCancelled] of Object.entries(cancelledFb.exceptions)) {
+        if (!existingExKeys.has(fbKey)) {
+          const sepIdx = fbKey.indexOf('::');
+          if (sepIdx !== -1) {
+            normalizedExceptions.push({
+              id: `local-cancel-${fbKey}`,
+              user_id: user.id,
+              event_id: fbKey.slice(0, sepIdx),
+              occurrence_date: fbKey.slice(sepIdx + 2),
+              is_deleted: false,
+              is_cancelled: fbCancelled,
+              override_title: null,
+              override_start_at: null,
+              override_end_at: null,
+            });
+          }
+        }
+      }
+
       setData({
         categories: (catRes.data || []) as Category[],
-        events: (evRes.data || []) as CalendarEvent[],
-        exceptions: (exRes.data || []) as EventException[],
+        events: normalizedEvents,
+        exceptions: normalizedExceptions,
         subEvents: (subRes.data || []) as SubEvent[],
         todos: todoRows.map((r) => normalizeTodoRow(r, extras)),
         completions: (compRes.data || []) as TodoCompletion[],
@@ -818,6 +898,163 @@ export function usePlannerData() {
     }
 
     await refreshAll();
+  };
+
+  const setEventCancelled = async (
+    event: CalendarEvent,
+    occurrenceDate: string,
+    scope: 'single' | 'series',
+    cancelled: boolean
+  ) => {
+    if (!supabase || !user) return;
+
+    if (event.recurrence_rule && scope === 'single') {
+      const fbKey = `${event.id}::${occurrenceDate}`;
+      const existingEx = data.exceptions.find(
+        (ex) => ex.event_id === event.id && ex.occurrence_date === occurrenceDate
+      );
+
+      setData((prev) => {
+        const exists = prev.exceptions.some(
+          (ex) => ex.event_id === event.id && ex.occurrence_date === occurrenceDate
+        );
+        const nextExceptions = exists
+          ? prev.exceptions.map((ex) =>
+              ex.event_id === event.id && ex.occurrence_date === occurrenceDate
+                ? {...ex, is_cancelled: cancelled, is_deleted: false}
+                : ex
+            )
+          : [
+              ...prev.exceptions,
+              {
+                id: `temp-ex-${crypto.randomUUID()}`,
+                user_id: user.id,
+                event_id: event.id,
+                occurrence_date: occurrenceDate,
+                is_deleted: false,
+                is_cancelled: cancelled,
+                override_title: null,
+                override_start_at: null,
+                override_end_at: null,
+              },
+            ];
+        return {...prev, exceptions: nextExceptions};
+      });
+
+      const {error} = await supabase.from('event_exceptions').upsert(
+        {
+          user_id: user.id,
+          event_id: event.id,
+          occurrence_date: occurrenceDate,
+          is_deleted: false,
+          is_cancelled: cancelled,
+          override_title: existingEx?.override_title ?? null,
+          override_start_at: existingEx?.override_start_at ?? null,
+          override_end_at: existingEx?.override_end_at ?? null,
+        },
+        {onConflict: 'event_id,occurrence_date'}
+      );
+      if (error && isMissingSchemaError(error)) {
+        setSchemaNeedsMigration(true);
+        const fb = readCancelledEventsFallback();
+        fb.exceptions[fbKey] = cancelled;
+        writeCancelledEventsFallback(fb);
+        return;
+      }
+      if (error) {
+        await refreshAll({silent: true});
+        throw error;
+      }
+      await refreshAll({silent: true});
+      return;
+    }
+
+    // Series or single non-recurring event
+    setData((prev) => ({
+      ...prev,
+      events: prev.events.map((ev) =>
+        ev.id === event.id ? {...ev, is_cancelled: cancelled} : ev
+      ),
+      exceptions: prev.exceptions.map((ex) =>
+        ex.event_id === event.id ? {...ex, is_cancelled: null} : ex
+      ),
+    }));
+
+    const {error} = await supabase
+      .from('events')
+      .update({is_cancelled: cancelled})
+      .eq('id', event.id)
+      .eq('user_id', user.id);
+
+    if (error && isMissingSchemaError(error)) {
+      setSchemaNeedsMigration(true);
+      const fb = readCancelledEventsFallback();
+      fb.events[event.id] = cancelled;
+      writeCancelledEventsFallback(fb);
+      return;
+    }
+    if (error) {
+      await refreshAll({silent: true});
+      throw error;
+    }
+    if (event.recurrence_rule) {
+      await supabase
+        .from('event_exceptions')
+        .update({is_cancelled: null})
+        .eq('event_id', event.id)
+        .eq('user_id', user.id);
+    }
+    await refreshAll({silent: true});
+  };
+
+  const updateEventRecurrence = async (
+    eventId: string,
+    recurrenceRule: RecurrenceRule | null
+  ) => {
+    if (!supabase || !user) return;
+    setData((prev) => ({
+      ...prev,
+      events: prev.events.map((ev) =>
+        ev.id === eventId ? {...ev, recurrence_rule: recurrenceRule} : ev
+      ),
+    }));
+    const {error} = await supabase
+      .from('events')
+      .update({recurrence_rule: recurrenceRule})
+      .eq('id', eventId)
+      .eq('user_id', user.id);
+    if (error) {
+      await refreshAll({silent: true});
+      throw error;
+    }
+    await refreshAll({silent: true});
+  };
+
+  const createSubEvent = async (
+    eventId: string,
+    title: string,
+    startTime?: string,
+    endTime?: string
+  ) => {
+    if (!supabase || !user || !title.trim()) return;
+    const nextOrder = data.subEvents.filter((se) => se.event_id === eventId).length;
+    const {data: inserted, error} = await supabase
+      .from('sub_events')
+      .insert({
+        user_id: user.id,
+        event_id: eventId,
+        title: title.trim(),
+        start_time: startTime?.trim() || null,
+        end_time: endTime?.trim() || null,
+        sort_order: nextOrder,
+      })
+      .select('*')
+      .single();
+    if (error) throw error;
+    setData((prev) => ({
+      ...prev,
+      subEvents: [...prev.subEvents, inserted as SubEvent],
+    }));
   };
 
   const deleteEvent = async (
@@ -1451,6 +1688,9 @@ export function usePlannerData() {
     deleteCategory,
     saveEvent,
     moveOrResizeOccurrence,
+    setEventCancelled,
+    updateEventRecurrence,
+    createSubEvent,
     deleteEvent,
     setTodoCompleted,
     toggleTodoCompletion,

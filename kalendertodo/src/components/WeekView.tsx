@@ -2,15 +2,18 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowRightLeft,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   FileText,
+  ListPlus,
   ListTodo,
   Plus,
   Repeat,
   RotateCw,
   Settings2,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -48,7 +51,15 @@ interface WeekViewProps {
   onSwitchView?: (view: ViewMode) => void;
   onCreateNewEvent?: () => void;
   onCreateEventAt: (dateStr: string, startTime: string, endTime: string) => void;
-  onEditEvent: (occ: EventOccurrence, openRecurrence?: boolean) => void;
+  onEditEvent: (occ: EventOccurrence) => void;
+  onOpenEventRecurrence: (occ: EventOccurrence) => void;
+  onRequestDeleteEvent: (occ: EventOccurrence) => void;
+  onCreateSubEvent: (
+    eventId: string,
+    title: string,
+    startTime?: string,
+    endTime?: string
+  ) => Promise<void>;
   onMoveOrResize: (
     event: CalendarEvent,
     originalDate: string,
@@ -81,6 +92,13 @@ interface QuickAddState {
   occurrenceKey: string;
   subEventId: string;
   title: string;
+}
+
+interface SubQuickAddState {
+  occurrenceKey: string;
+  title: string;
+  startTime: string;
+  endTime: string;
 }
 
 type DragInteraction =
@@ -130,6 +148,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
   onCreateNewEvent,
   onCreateEventAt,
   onEditEvent,
+  onOpenEventRecurrence,
+  onRequestDeleteEvent,
+  onCreateSubEvent,
   onMoveOrResize,
   onToggleTodo,
   onQuickAddLooseTodo,
@@ -222,12 +243,51 @@ export const WeekView: React.FC<WeekViewProps> = ({
   const gridBodyRef = useRef<HTMLDivElement | null>(null);
 
   const [popout, setPopout] = useState<PopoutTabState | null>(null);
+  const [popoutShowDone, setPopoutShowDone] = useState(false);
   const [quickAdd, setQuickAdd] = useState<QuickAddState | null>(null);
+  const [subQuickAdd, setSubQuickAdd] = useState<SubQuickAddState | null>(null);
   const [assignPickerTodoId, setAssignPickerTodoId] = useState<string | null>(null);
   const [openLooseDay, setOpenLooseDay] = useState<string | null>(null);
   const [looseInput, setLooseInput] = useState('');
   const [drag, setDrag] = useState<DragInteraction | null>(null);
   const [pointerActive, setPointerActive] = useState(false);
+
+  const openDayTimerRef = useRef<number | null>(null);
+  const lastTouchTapRef = useRef<{occKey: string; time: number} | null>(null);
+
+  const scheduleOpenDayOrEdit = (occ: EventOccurrence, pointerType: string) => {
+    if (pointerType === 'touch') {
+      const now = Date.now();
+      if (
+        lastTouchTapRef.current &&
+        lastTouchTapRef.current.occKey === occ.occurrenceKey &&
+        now - lastTouchTapRef.current.time < 280
+      ) {
+        if (openDayTimerRef.current) {
+          window.clearTimeout(openDayTimerRef.current);
+          openDayTimerRef.current = null;
+        }
+        lastTouchTapRef.current = null;
+        onEditEvent(occ);
+        return;
+      }
+      lastTouchTapRef.current = {occKey: occ.occurrenceKey, time: now};
+    }
+
+    if (openDayTimerRef.current) {
+      window.clearTimeout(openDayTimerRef.current);
+    }
+    openDayTimerRef.current = window.setTimeout(() => {
+      openDayTimerRef.current = null;
+      onOpenDay(occ.displayDate, occ.occurrenceKey);
+    }, 220);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (openDayTimerRef.current) window.clearTimeout(openDayTimerRef.current);
+    };
+  }, []);
 
   const pendingCreateRef = useRef<{
     dayIndex: number;
@@ -260,7 +320,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
   // Close all popovers on click outside or Escape
   useEffect(() => {
-    const hasOpenPopover = Boolean(popout || quickAdd || openLooseDay || assignPickerTodoId);
+    const hasOpenPopover = Boolean(
+      popout || quickAdd || subQuickAdd || openLooseDay || assignPickerTodoId
+    );
     if (!hasOpenPopover) return;
 
     const handleDocPointerDown = (e: PointerEvent) => {
@@ -273,7 +335,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
         return;
       }
       setPopout(null);
+      setPopoutShowDone(false);
       setQuickAdd(null);
+      setSubQuickAdd(null);
       setOpenLooseDay(null);
       setAssignPickerTodoId(null);
     };
@@ -281,7 +345,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPopout(null);
+        setPopoutShowDone(false);
         setQuickAdd(null);
+        setSubQuickAdd(null);
         setOpenLooseDay(null);
         setAssignPickerTodoId(null);
       }
@@ -293,7 +359,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
       document.removeEventListener('pointerdown', handleDocPointerDown, true);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [popout, quickAdd, openLooseDay, assignPickerTodoId]);
+  }, [popout, quickAdd, subQuickAdd, openLooseDay, assignPickerTodoId]);
 
   const occurrencesByDate = useMemo(() => {
     const map = new Map<string, EventOccurrence[]>();
@@ -453,7 +519,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         pendingTouchEventTapRef.current = null;
         setPointerActive(false);
         if (!tap.moved) {
-          onOpenDay(tap.occ.displayDate, tap.occ.occurrenceKey);
+          scheduleOpenDayOrEdit(tap.occ, 'touch');
         }
         return;
       }
@@ -493,7 +559,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         }
       } else if (drag.mode === 'move') {
         if (!drag.hasMoved) {
-          onOpenDay(drag.occ.displayDate, drag.occ.occurrenceKey);
+          scheduleOpenDayOrEdit(drag.occ, 'mouse');
         } else {
           const targetDate = displayedDates[drag.currentDayIndex];
           if (targetDate) {
@@ -970,9 +1036,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   if (e.button !== 0) return;
                   if ((e.target as HTMLElement).closest('[data-event-block="true"]')) return;
                   if ((e.target as HTMLElement).closest('[data-week-popover="true"]')) return;
-                  if (popout || quickAdd || openLooseDay || assignPickerTodoId) {
+                  if (popout || quickAdd || subQuickAdd || openLooseDay || assignPickerTodoId) {
                     setPopout(null);
+                    setPopoutShowDone(false);
                     setQuickAdd(null);
+                    setSubQuickAdd(null);
                     setOpenLooseDay(null);
                     setAssignPickerTodoId(null);
                     return;
@@ -1069,11 +1137,16 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
                   const topPx = (occ.startMinutes / 60) * hourHeight;
                   const heightPx = Math.max(
-                    18,
+                    22,
                     ((effectiveEndMinutes - occ.startMinutes) / 60) * hourHeight
                   );
+                  const isCompact = heightPx < 38;
 
                   const theme = computeEventTheme(occ.colorHex);
+                  const cardSurfaceBg = occ.isCancelled ? '#F1F5F9' : theme.surfaceBg;
+                  const cardSurfaceBorder = occ.isCancelled ? '#CBD5E1' : theme.surfaceBorder;
+                  const cardSurfaceText = occ.isCancelled ? '#64748B' : theme.surfaceText;
+                  const cardMutedText = occ.isCancelled ? '#94A3B8' : theme.surfaceMutedText;
 
                   const tabItems: Array<
                     | {kind: 'todo'; id: string; label: string; todo: TodoItem}
@@ -1101,8 +1174,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     popout?.occurrenceKey === occ.occurrenceKey ? popout : null;
                   const activeQuickAddForThis =
                     quickAdd?.occurrenceKey === occ.occurrenceKey ? quickAdd : null;
+                  const activeSubQuickAddForThis =
+                    subQuickAdd?.occurrenceKey === occ.occurrenceKey ? subQuickAdd : null;
 
                   const popoutLeftSide = dayIndex >= Math.max(1, displayedDates.length - 2);
+                  const hasAnyPopoverForThis = Boolean(
+                    activePopoutForThis || activeQuickAddForThis || activeSubQuickAddForThis
+                  );
 
                   return (
                     <div
@@ -1110,25 +1188,35 @@ export const WeekView: React.FC<WeekViewProps> = ({
                       data-event-block="true"
                       className={`group absolute select-none ${
                         isBeingMoved ? 'opacity-35' : 'hover:z-30'
-                      } ${activePopoutForThis || activeQuickAddForThis ? 'z-40' : ''}`}
+                      } ${hasAnyPopoverForThis ? 'z-40' : ''} ${
+                        occ.isCancelled ? 'opacity-70' : ''
+                      }`}
                       style={{
                         top: topPx,
                         height: heightPx,
                         left: `calc(${occ.layoutLeftPct}% + 2px)`,
                         width: `calc(${occ.layoutWidthPct}% - 12px)`,
-                        zIndex:
-                          activePopoutForThis || activeQuickAddForThis
-                            ? 40
-                            : 10 + occ.layoutZOffset,
+                        zIndex: hasAnyPopoverForThis ? 40 : 10 + occ.layoutZOffset,
                       }}
                     >
-                      {/* Main Event Card — Title-first compact layout */}
+                      {/* Main Event Card — Compact Row 1 space sharing + direct Settings/Repeat/Delete/+Sub */}
                       <div
-                        className="relative flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-lg border px-1.5 py-0.5 shadow-xs transition-shadow hover:shadow-md sm:px-2 sm:py-1"
+                        onDoubleClick={(e) => {
+                          if ((e.target as HTMLElement).closest('[data-no-drag="true"]')) return;
+                          e.stopPropagation();
+                          if (openDayTimerRef.current) {
+                            window.clearTimeout(openDayTimerRef.current);
+                            openDayTimerRef.current = null;
+                          }
+                          onEditEvent(occ);
+                        }}
+                        className={`relative flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-lg border shadow-xs transition-shadow hover:shadow-md ${
+                          isCompact ? 'justify-center px-1.5 py-0 sm:px-2' : 'px-1.5 py-0.5 sm:px-2 sm:py-1'
+                        }`}
                         style={{
-                          backgroundColor: theme.surfaceBg,
-                          borderColor: theme.surfaceBorder,
-                          color: theme.surfaceText,
+                          backgroundColor: cardSurfaceBg,
+                          borderColor: cardSurfaceBorder,
+                          color: cardSurfaceText,
                         }}
                         onPointerDown={(e) => {
                           if (e.button !== 0) return;
@@ -1164,20 +1252,131 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           });
                         }}
                       >
-                        {/* Title uses 100% full horizontal space */}
-                        <div
-                          className={`w-full text-[11px] font-semibold leading-tight sm:text-xs ${
-                            heightPx >= 44 ? 'line-clamp-2' : 'truncate'
-                          }`}
-                        >
-                          {occ.title}
+                        {/* Row 1: Title + (when vertically compact) inline time & todo counter if horizontal space exists + direct action buttons */}
+                        <div className="flex w-full items-center justify-between gap-1">
+                          <div className="flex min-w-0 flex-1 items-baseline gap-1 overflow-hidden">
+                            <span
+                              className={`text-[11px] font-semibold leading-tight sm:text-xs ${
+                                occ.isCancelled ? 'line-through' : ''
+                              } ${!isCompact && heightPx >= 46 ? 'line-clamp-2' : 'truncate'}`}
+                              style={{flex: '0 1 auto', minWidth: 0}}
+                            >
+                              {occ.title}
+                            </span>
+
+                            {isCompact && (
+                              <>
+                                <span
+                                  className="font-mono-tabular truncate text-[9px] leading-none sm:text-[10px]"
+                                  style={{
+                                    color: cardMutedText,
+                                    flex: '0 1000 auto',
+                                    minWidth: 0,
+                                  }}
+                                >
+                                  {minutesToTimeStr(occ.startMinutes)}–
+                                  {minutesToTimeStr(effectiveEndMinutes)}
+                                </span>
+                                {occ.todos.length > 0 && (
+                                  <span
+                                    className="font-mono-tabular truncate text-[9px] leading-none sm:text-[10px]"
+                                    style={{
+                                      color: cardMutedText,
+                                      flex: '0 100000 auto',
+                                      minWidth: 0,
+                                    }}
+                                  >
+                                    · {doneTodoCount}/{occ.todos.length}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
+
+                          <div
+                            data-no-drag="true"
+                            className="flex shrink-0 items-center gap-0.5"
+                          >
+                            {isCompact && (
+                              <button
+                                type="button"
+                                data-week-popover-trigger="true"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPopout(null);
+                                  setQuickAdd(null);
+                                  setOpenLooseDay(null);
+                                  setAssignPickerTodoId(null);
+                                  setSubQuickAdd(
+                                    activeSubQuickAddForThis
+                                      ? null
+                                      : {
+                                          occurrenceKey: occ.occurrenceKey,
+                                          title: '',
+                                          startTime: '',
+                                          endTime: '',
+                                        }
+                                  );
+                                }}
+                                className="rounded p-0.5 opacity-75 transition-opacity hover:bg-black/15 hover:opacity-100"
+                                title="Untertermin anlegen"
+                                aria-label="Untertermin anlegen"
+                              >
+                                <ListPlus className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenEventRecurrence(occ);
+                              }}
+                              className={`rounded p-0.5 transition-opacity hover:bg-black/15 ${
+                                occ.isRecurring
+                                  ? 'opacity-95'
+                                  : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
+                              }`}
+                              title="Wiederholung einstellen"
+                              aria-label="Wiederholung"
+                            >
+                              <Repeat className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onEditEvent(occ);
+                              }}
+                              className={`rounded p-0.5 transition-opacity hover:bg-black/15 ${
+                                isCompact
+                                  ? 'opacity-85 hover:opacity-100'
+                                  : 'opacity-75 sm:opacity-0 sm:group-hover:opacity-100'
+                              }`}
+                              title="Termineinstellungen öffnen"
+                              aria-label="Termin bearbeiten"
+                            >
+                              <Settings2 className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRequestDeleteEvent(occ);
+                              }}
+                              className="rounded p-0.5 opacity-70 transition-opacity hover:bg-red-500/20 hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                              title="Als ausgefallen markieren oder löschen"
+                              aria-label="Termin entfernen"
+                            >
+                              <Trash2 className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                            </button>
+                          </div>
                         </div>
 
-                        {/* Secondary meta placed BELOW title so title isn't truncated to 1 letter */}
-                        {heightPx >= 32 && (
+                        {/* Row 2: Secondary meta below title when height allows */}
+                        {!isCompact && (
                           <div
                             className="mt-0.5 flex items-center justify-between gap-1 text-[9px] leading-none sm:text-[10px]"
-                            style={{color: theme.surfaceMutedText}}
+                            style={{color: cardMutedText}}
                           >
                             <div className="flex min-w-0 items-center gap-1 truncate">
                               <span className="font-mono-tabular">
@@ -1189,27 +1388,76 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   · {doneTodoCount}/{occ.todos.length}
                                 </span>
                               )}
+                              {occ.isCancelled && <span>· Ausgefallen</span>}
                             </div>
-                            <div className="flex shrink-0 items-center gap-0.5">
-                              {occ.isRecurring && <Repeat className="h-2.5 w-2.5 opacity-80" />}
+
+                            {heightPx < 50 && (
                               <button
                                 type="button"
                                 data-no-drag="true"
+                                data-week-popover-trigger="true"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onEditEvent(occ, true);
+                                  setPopout(null);
+                                  setQuickAdd(null);
+                                  setOpenLooseDay(null);
+                                  setAssignPickerTodoId(null);
+                                  setSubQuickAdd(
+                                    activeSubQuickAddForThis
+                                      ? null
+                                      : {
+                                          occurrenceKey: occ.occurrenceKey,
+                                          title: '',
+                                          startTime: '',
+                                          endTime: '',
+                                        }
+                                  );
                                 }}
-                                className="rounded p-0.5 opacity-70 transition-opacity hover:bg-black/15 sm:opacity-0 sm:group-hover:opacity-100"
-                                title="Termin & Wiederholungen bearbeiten"
-                                aria-label="Termin bearbeiten"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded p-0.5 opacity-75 hover:bg-black/15 hover:opacity-100"
+                                title="Untertermin unter Uhrzeit anlegen"
+                                aria-label="Untertermin anlegen"
                               >
-                                <Settings2 className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                                <ListPlus className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
                               </button>
-                            </div>
+                            )}
                           </div>
                         )}
 
-                        {heightPx >= 64 && occ.subEvents.length > 0 && (
+                        {/* Small + Untertermin icon directly under time */}
+                        {heightPx >= 50 && (
+                          <div className="mt-0.5 flex items-center">
+                            <button
+                              type="button"
+                              data-no-drag="true"
+                              data-week-popover-trigger="true"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPopout(null);
+                                setQuickAdd(null);
+                                setOpenLooseDay(null);
+                                setAssignPickerTodoId(null);
+                                setSubQuickAdd(
+                                  activeSubQuickAddForThis
+                                    ? null
+                                    : {
+                                        occurrenceKey: occ.occurrenceKey,
+                                        title: '',
+                                        startTime: '',
+                                        endTime: '',
+                                      }
+                                );
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] opacity-75 transition-opacity hover:bg-black/15 hover:opacity-100"
+                              style={{color: cardMutedText}}
+                              title="Untertermin anlegen"
+                              aria-label="Untertermin anlegen"
+                            >
+                              <ListPlus className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        )}
+
+                        {heightPx >= 70 && occ.subEvents.length > 0 && (
                           <div className="mt-1 space-y-0.5 overflow-hidden">
                             {occ.subEvents.slice(0, 3).map((se) => (
                               <div
@@ -1260,11 +1508,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setQuickAdd(null);
+                                setSubQuickAdd(null);
                                 setOpenLooseDay(null);
                                 setAssignPickerTodoId(null);
                                 if (isActive) {
                                   setPopout(null);
                                 } else {
+                                  setPopoutShowDone(false);
                                   setPopout({
                                     occurrenceKey: occ.occurrenceKey,
                                     itemType: item.kind,
@@ -1301,6 +1551,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           onClick={(e) => {
                             e.stopPropagation();
                             setPopout(null);
+                            setSubQuickAdd(null);
                             setOpenLooseDay(null);
                             setAssignPickerTodoId(null);
                             if (activeQuickAddForThis) {
@@ -1326,6 +1577,97 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           <Plus className="h-2.5 w-2.5" />
                         </button>
                       </div>
+
+                      {/* Quick-Add Sub-Event Popover */}
+                      {activeSubQuickAddForThis && (
+                        <div
+                          data-no-drag="true"
+                          data-week-popover="true"
+                          onClick={(e) => e.stopPropagation()}
+                          className={`absolute top-0 z-50 w-64 rounded-xl border bg-white p-3 shadow-2xl ${
+                            popoutLeftSide ? 'right-full mr-2' : 'left-full ml-3.5'
+                          }`}
+                          style={{borderColor: theme.lightBorder}}
+                        >
+                          <div className="mb-2 flex items-center justify-between gap-2">
+                            <span
+                              className="truncate text-xs font-semibold"
+                              style={{color: theme.lightText}}
+                            >
+                              Untertermin für {occ.title}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSubQuickAdd(null)}
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+
+                          <form
+                            className="space-y-2"
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              if (!activeSubQuickAddForThis.title.trim()) return;
+                              await onCreateSubEvent(
+                                occ.event.id,
+                                activeSubQuickAddForThis.title.trim(),
+                                activeSubQuickAddForThis.startTime || undefined,
+                                activeSubQuickAddForThis.endTime || undefined
+                              );
+                              setSubQuickAdd(null);
+                            }}
+                          >
+                            <input
+                              type="text"
+                              autoFocus
+                              value={activeSubQuickAddForThis.title}
+                              onChange={(e) =>
+                                setSubQuickAdd((prev) =>
+                                  prev ? {...prev, title: e.target.value} : prev
+                                )
+                              }
+                              placeholder="Name des Untertermins..."
+                              className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
+                            />
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <input
+                                type="time"
+                                value={activeSubQuickAddForThis.startTime}
+                                onChange={(e) =>
+                                  setSubQuickAdd((prev) =>
+                                    prev ? {...prev, startTime: e.target.value} : prev
+                                  )
+                                }
+                                className="font-mono-tabular rounded-lg border border-slate-200 px-2 py-1 text-[11px] outline-none"
+                                aria-label="Startzeit Untertermin"
+                              />
+                              <input
+                                type="time"
+                                value={activeSubQuickAddForThis.endTime}
+                                onChange={(e) =>
+                                  setSubQuickAdd((prev) =>
+                                    prev ? {...prev, endTime: e.target.value} : prev
+                                  )
+                                }
+                                className="font-mono-tabular rounded-lg border border-slate-200 px-2 py-1 text-[11px] outline-none"
+                                aria-label="Endzeit Untertermin"
+                              />
+                            </div>
+                            <div className="flex justify-end">
+                              <button
+                                type="submit"
+                                disabled={!activeSubQuickAddForThis.title.trim()}
+                                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                <span>Anlegen</span>
+                              </button>
+                            </div>
+                          </form>
+                        </div>
+                      )}
 
                       {/* Quick-Add Todo Popover */}
                       {activeQuickAddForThis && (
@@ -1632,34 +1974,93 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             );
                           })()}
 
-                          {tabItems.length > 1 && (
-                            <div className="mt-2.5 border-t border-slate-100 pt-2">
-                              <div className="mb-1 text-[10px] font-medium text-slate-400">
-                                Weitere Elemente ({tabItems.length - 1})
-                              </div>
-                              <div className="flex flex-wrap gap-1">
-                                {tabItems
-                                  .filter((t) => t.id !== activePopoutForThis.itemId)
-                                  .map((t) => (
+                          {(() => {
+                            const otherItems = tabItems.filter(
+                              (t) => t.id !== activePopoutForThis.itemId
+                            );
+                            const otherOpen = otherItems.filter(
+                              (t) =>
+                                !(
+                                  t.kind === 'todo' &&
+                                  isTodoCompletedOnDate(completions, t.id, occ.displayDate)
+                                )
+                            );
+                            const otherDone = otherItems.filter(
+                              (t) =>
+                                t.kind === 'todo' &&
+                                isTodoCompletedOnDate(completions, t.id, occ.displayDate)
+                            );
+
+                            if (otherOpen.length === 0 && otherDone.length === 0) return null;
+                            return (
+                              <div className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2">
+                                {otherOpen.length > 0 && (
+                                  <div>
+                                    <div className="mb-1 text-[10px] font-medium text-slate-400">
+                                      Weitere Elemente ({otherOpen.length})
+                                    </div>
+                                    <div className="flex flex-wrap gap-1">
+                                      {otherOpen.map((t) => (
+                                        <button
+                                          key={t.id}
+                                          type="button"
+                                          onClick={() => {
+                                            setAssignPickerTodoId(null);
+                                            setPopout({
+                                              occurrenceKey: occ.occurrenceKey,
+                                              itemType: t.kind,
+                                              itemId: t.id,
+                                            });
+                                          }}
+                                          className="max-w-full truncate rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-700 hover:bg-slate-100"
+                                        >
+                                          {t.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {otherDone.length > 0 && (
+                                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70">
                                     <button
-                                      key={t.id}
                                       type="button"
-                                      onClick={() => {
-                                        setAssignPickerTodoId(null);
-                                        setPopout({
-                                          occurrenceKey: occ.occurrenceKey,
-                                          itemType: t.kind,
-                                          itemId: t.id,
-                                        });
-                                      }}
-                                      className="max-w-full truncate rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-700 hover:bg-slate-100"
+                                      onClick={() => setPopoutShowDone((v) => !v)}
+                                      className="flex w-full items-center gap-1 px-2 py-1 text-[10px] font-medium text-slate-500 hover:text-slate-800"
                                     >
-                                      {t.label}
+                                      {popoutShowDone ? (
+                                        <ChevronDown className="h-3 w-3" />
+                                      ) : (
+                                        <ChevronRight className="h-3 w-3" />
+                                      )}
+                                      <span>Erledigte To-Dos ({otherDone.length})</span>
                                     </button>
-                                  ))}
+                                    {popoutShowDone && (
+                                      <div className="flex flex-wrap gap-1 border-t border-slate-200/60 p-1.5">
+                                        {otherDone.map((t) => (
+                                          <button
+                                            key={t.id}
+                                            type="button"
+                                            onClick={() => {
+                                              setAssignPickerTodoId(null);
+                                              setPopout({
+                                                occurrenceKey: occ.occurrenceKey,
+                                                itemType: t.kind,
+                                                itemId: t.id,
+                                              });
+                                            }}
+                                            className="max-w-full truncate rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-400 line-through hover:text-slate-700"
+                                          >
+                                            {t.label}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
                               </div>
-                            </div>
-                          )}
+                            );
+                          })()}
 
                           <button
                             type="button"

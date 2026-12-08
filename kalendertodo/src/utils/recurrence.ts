@@ -264,7 +264,7 @@ export function expandEventsForDates(
     todosByEvent.set(td.event_id, arr);
   }
   for (const [, arr] of todosByEvent) {
-    arr.sort((a, b) => a.sort_order - b.sort_order);
+    arr.sort((a, b) => (b.priority || 0) - (a.priority || 0) || a.sort_order - b.sort_order);
   }
 
   const attachmentsByEvent = new Map<string, AttachmentItem[]>();
@@ -351,6 +351,11 @@ export function expandEventsForDates(
         return t.due_date === candidateDate || t.due_date === displayDate;
       });
 
+      const isCancelled =
+        ex && typeof ex.is_cancelled === 'boolean'
+          ? ex.is_cancelled
+          : Boolean(ev.is_cancelled);
+
       rawOccurrences.push({
         occurrenceKey: key,
         event: ev,
@@ -365,6 +370,7 @@ export function expandEventsForDates(
         categoryName,
         isRecurring: Boolean(ev.recurrence_rule),
         hasException: Boolean(ex),
+        isCancelled,
         subEvents: subEventsByEvent.get(ev.id) || [],
         todos: evTodos,
         attachments: attachmentsByEvent.get(ev.id) || [],

@@ -15,7 +15,7 @@ create table if not exists public.allowed_users (
 
 -- Trage hier deine Google-Login E-Mail-Adresse ein (Kleinschreibung):
 insert into public.allowed_users (email)
-values ('torgeerik@gmail.com')
+values ('torgeerik@gmail.com'), ('torgeerik@googlemail.com')
 on conflict (email) do nothing;
 
 alter table public.allowed_users enable row level security;
@@ -73,9 +73,12 @@ create table if not exists public.events (
   start_at timestamptz not null,
   end_at timestamptz not null,
   recurrence_rule jsonb,
+  is_cancelled boolean not null default false,
   created_at timestamptz not null default now(),
   constraint events_end_after_start check (end_at > start_at)
 );
+
+alter table public.events add column if not exists is_cancelled boolean not null default false;
 
 create index if not exists idx_events_user_start on public.events(user_id, start_at);
 
@@ -96,12 +99,15 @@ create table if not exists public.event_exceptions (
   event_id uuid not null references public.events(id) on delete cascade,
   occurrence_date date not null,
   is_deleted boolean not null default false,
+  is_cancelled boolean,
   override_title text,
   override_start_at timestamptz,
   override_end_at timestamptz,
   created_at timestamptz not null default now(),
   unique (event_id, occurrence_date)
 );
+
+alter table public.event_exceptions add column if not exists is_cancelled boolean;
 
 create index if not exists idx_event_exceptions_event on public.event_exceptions(event_id, occurrence_date);
 
@@ -148,6 +154,8 @@ create table if not exists public.todos (
   due_date date,
   title text not null check (char_length(trim(title)) > 0),
   sort_order int not null default 0,
+  priority int not null default 0,
+  subtasks jsonb not null default '[]'::jsonb,
   recurrence_rule jsonb,
   created_at timestamptz not null default now(),
   constraint todos_target_check check (
@@ -157,6 +165,9 @@ create table if not exists public.todos (
     (sub_event_id is null) or (event_id is not null)
   )
 );
+
+alter table public.todos add column if not exists priority int not null default 0;
+alter table public.todos add column if not exists subtasks jsonb not null default '[]'::jsonb;
 
 create index if not exists idx_todos_user_event on public.todos(user_id, event_id, sort_order);
 create index if not exists idx_todos_user_due on public.todos(user_id, due_date);
@@ -252,3 +263,65 @@ create policy "Allowed user can delete own attachments"
     and public.is_allowed_user()
     and (storage.foldername(name))[1] = auth.uid()::text
   );
+
+-- -----------------------------------------------------------------------------
+-- 10. Eigene unabhängige Listen (ohne Kalender-/Termin-Verknüpfung)
+-- -----------------------------------------------------------------------------
+create table if not exists public.custom_lists (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade default auth.uid(),
+  title text not null check (char_length(trim(title)) > 0),
+  color text not null default '#2563EB' check (color ~ '^#[0-9A-Fa-f]{6}$'),
+  sort_order int not null default 0,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_custom_lists_user on public.custom_lists(user_id, sort_order);
+
+alter table public.custom_lists enable row level security;
+
+create policy "Users manage own custom_lists"
+  on public.custom_lists for all
+  to authenticated
+  using (auth.uid() = user_id and public.is_allowed_user())
+  with check (auth.uid() = user_id and public.is_allowed_user());
+
+create table if not exists public.custom_list_items (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade default auth.uid(),
+  list_id uuid not null references public.custom_lists(id) on delete cascade,
+  title text not null check (char_length(trim(title)) > 0),
+  is_done boolean not null default false,
+  priority int not null default 0,
+  subtasks jsonb not null default '[]'::jsonb,
+  sort_order int not null default 0,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_custom_list_items_list on public.custom_list_items(list_id, sort_order);
+
+alter table public.custom_list_items enable row level security;
+
+create policy "Users manage own custom_list_items"
+  on public.custom_list_items for all
+  to authenticated
+  using (auth.uid() = user_id and public.is_allowed_user())
+  with check (auth.uid() = user_id and public.is_allowed_user());
+
+-- -----------------------------------------------------------------------------
+-- 11. Tabellen-Berechtigungen für Rolle "authenticated" (RLS schützt jede Zeile)
+-- -----------------------------------------------------------------------------
+grant usage on schema public to authenticated;
+grant select on public.allowed_users to authenticated;
+grant select, insert, update, delete on
+  public.categories,
+  public.events,
+  public.event_exceptions,
+  public.sub_events,
+  public.todos,
+  public.todo_completions,
+  public.attachments,
+  public.custom_lists,
+  public.custom_list_items
+to authenticated;
+grant execute on function public.is_allowed_user() to authenticated;

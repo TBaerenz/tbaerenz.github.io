@@ -1,8 +1,8 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {motion} from 'motion/react';
 import {
   ArrowDown,
   ArrowUp,
-  ArrowUpDown,
   Check,
   ChevronDown,
   ChevronRight,
@@ -35,17 +35,17 @@ import {computeEventTheme, sanitizeExternalUrl} from '../utils/color';
 import {
   dateAndTimeToIso,
   minutesToTimeStr,
-  parseLocalDate,
 } from '../utils/date';
 import {
-  formatRecurrenceSummary,
   getPriorityMeta,
   isSubtaskCompletedOnDate,
   isTodoCompletedOnDate,
 } from '../utils/recurrence';
 import {ColorWheel} from './ColorWheel';
-import {DeleteChoiceModal} from './DeleteChoiceModal';
-import {RecurrenceEditor} from './RecurrenceEditor';
+
+interface ModalTodoDraft extends EventTodoDraft {
+  clientKey: string;
+}
 
 interface SaveResult {
   eventId: string;
@@ -63,12 +63,7 @@ interface EventModalProps {
   initialStartTime: string;
   initialEndTime: string;
   editingOccurrence: EventOccurrence | null;
-  focusRecurrenceInitially?: boolean;
   onSave: (payload: SaveEventPayload) => Promise<SaveResult | undefined>;
-  onDelete: (
-    occurrence: EventOccurrence,
-    scope: 'single' | 'series'
-  ) => Promise<void>;
   onSetTodoCompleted?: (
     todoId: string,
     dateStr: string,
@@ -81,6 +76,10 @@ function normalizeTimeForInput(t: string): string {
   return t === '24:00' ? '23:59' : t;
 }
 
+function sortDraftsByPriority(list: ModalTodoDraft[]): ModalTodoDraft[] {
+  return [...list].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+}
+
 export const EventModal: React.FC<EventModalProps> = ({
   isOpen,
   onClose,
@@ -90,9 +89,7 @@ export const EventModal: React.FC<EventModalProps> = ({
   initialStartTime,
   initialEndTime,
   editingOccurrence,
-  focusRecurrenceInitially = false,
   onSave,
-  onDelete,
   onSetTodoCompleted,
   onOpenAttachment,
 }) => {
@@ -105,11 +102,10 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [showColorWheel, setShowColorWheel] = useState(false);
 
   const [recurrence, setRecurrence] = useState<RecurrenceRule | null>(null);
-  const [showRecurrence, setShowRecurrence] = useState(focusRecurrenceInitially);
   const [scope, setScope] = useState<'single' | 'series'>('series');
 
   const [subEvents, setSubEvents] = useState<SubEventDraft[]>([]);
-  const [todos, setTodos] = useState<EventTodoDraft[]>([]);
+  const [todos, setTodos] = useState<ModalTodoDraft[]>([]);
   const [attachments, setAttachments] = useState<EventAttachmentDraft[]>([]);
 
   const [newTodoTitle, setNewTodoTitle] = useState('');
@@ -117,15 +113,10 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [newTodoSingleOnly, setNewTodoSingleOnly] = useState<boolean>(false);
   const [newTodoPriority, setNewTodoPriority] = useState<TodoPriority>(0);
 
-  const [expandedTodoIndices, setExpandedTodoIndices] = useState<Record<number, boolean>>({});
-  const [subtaskDrafts, setSubtaskDrafts] = useState<Record<number, string>>({});
-  const [dragTodoIdx, setDragTodoIdx] = useState<number | null>(null);
-  const [deleteTodoTarget, setDeleteTodoTarget] = useState<{
-    idx: number;
-    title: string;
-    id?: string;
-    isDone: boolean;
-  } | null>(null);
+  const [expandedTodoKeys, setExpandedTodoKeys] = useState<Record<string, boolean>>({});
+  const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
+  const [dragTodoKey, setDragTodoKey] = useState<string | null>(null);
+  const [showCompletedTodos, setShowCompletedTodos] = useState<boolean>(false);
 
   const [linkTitle, setLinkTitle] = useState('');
   const [linkUrl, setLinkUrl] = useState('');
@@ -134,9 +125,7 @@ export const EventModal: React.FC<EventModalProps> = ({
 
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
 
-  const recurrenceSectionRef = useRef<HTMLDivElement | null>(null);
   const savedEventIdRef = useRef<string | undefined>(undefined);
   const lastSavedSnapshotRef = useRef<string>('');
   const hydratedRef = useRef<boolean>(false);
@@ -199,9 +188,9 @@ export const EventModal: React.FC<EventModalProps> = ({
     if (!isOpen) {
       wasOpenRef.current = false;
       hydratedRef.current = false;
-      setDeleteTodoTarget(null);
-      setExpandedTodoIndices({});
+      setExpandedTodoKeys({});
       setSubtaskDrafts({});
+      setShowCompletedTodos(false);
       if (debounceTimerRef.current) {
         window.clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = null;
@@ -218,8 +207,9 @@ export const EventModal: React.FC<EventModalProps> = ({
     setNewTodoSubKey('');
     setNewTodoSingleOnly(false);
     setNewTodoPriority(0);
-    setExpandedTodoIndices({});
+    setExpandedTodoKeys({});
     setSubtaskDrafts({});
+    setShowCompletedTodos(false);
     setLinkTitle('');
     setLinkUrl('');
 
@@ -231,15 +221,18 @@ export const EventModal: React.FC<EventModalProps> = ({
         start_time: se.start_time || '',
         end_time: se.end_time || '',
       }));
-      const initTodos: EventTodoDraft[] = editingOccurrence.todos.map((t) => ({
-        id: t.id,
-        title: t.title,
-        subEventKey: t.sub_event_id,
-        due_date: t.due_date ?? null,
-        priority: t.priority ?? 0,
-        subtasks: t.subtasks || [],
-        recurrence_rule: t.recurrence_rule,
-      }));
+      const initTodos: ModalTodoDraft[] = sortDraftsByPriority(
+        editingOccurrence.todos.map((t) => ({
+          clientKey: t.id,
+          id: t.id,
+          title: t.title,
+          subEventKey: t.sub_event_id,
+          due_date: t.due_date ?? null,
+          priority: t.priority ?? 0,
+          subtasks: t.subtasks || [],
+          recurrence_rule: t.recurrence_rule,
+        }))
+      );
       const initAtts = editingOccurrence.attachments.map((a) => ({
         id: a.id,
         type: a.type,
@@ -267,9 +260,6 @@ export const EventModal: React.FC<EventModalProps> = ({
       setCustomColor(editingOccurrence.event.custom_color);
       setShowColorWheel(Boolean(editingOccurrence.event.custom_color));
       setRecurrence(editingOccurrence.event.recurrence_rule);
-      setShowRecurrence(
-        focusRecurrenceInitially || Boolean(editingOccurrence.event.recurrence_rule)
-      );
       setScope('series');
       setSubEvents(initSub);
       setTodos(initTodos);
@@ -302,7 +292,6 @@ export const EventModal: React.FC<EventModalProps> = ({
       setCustomColor(null);
       setShowColorWheel(false);
       setRecurrence(null);
-      setShowRecurrence(focusRecurrenceInitially);
       setScope('series');
       setSubEvents([]);
       setTodos([]);
@@ -331,17 +320,8 @@ export const EventModal: React.FC<EventModalProps> = ({
     initialStartTime,
     initialEndTime,
     categories,
-    focusRecurrenceInitially,
     buildSnapshot,
   ]);
-
-  useEffect(() => {
-    if (isOpen && focusRecurrenceInitially) {
-      setTimeout(() => {
-        recurrenceSectionRef.current?.scrollIntoView({behavior: 'smooth', block: 'center'});
-      }, 60);
-    }
-  }, [isOpen, focusRecurrenceInitially]);
 
   const currentSnapshot = useMemo(
     () =>
@@ -544,9 +524,9 @@ export const EventModal: React.FC<EventModalProps> = ({
     onClose,
   ]);
 
-  // Close on Escape key (only if DeleteChoiceModal isn't open)
+  // Close on Escape key
   useEffect(() => {
-    if (!isOpen || deleteTodoTarget !== null) return;
+    if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         void handleClose();
@@ -554,7 +534,7 @@ export const EventModal: React.FC<EventModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, deleteTodoTarget, handleClose]);
+  }, [isOpen, handleClose]);
 
   const activeColorHex = useMemo(() => {
     if (customColor) return customColor;
@@ -563,7 +543,22 @@ export const EventModal: React.FC<EventModalProps> = ({
   }, [customColor, categoryId, categories]);
 
   const theme = computeEventTheme(activeColorHex);
-  const defaultWeekday = parseLocalDate(dateStr || initialDate).getDay();
+
+  const openTodoDrafts = useMemo(
+    () =>
+      todos.filter(
+        (td) => !(td.id && isTodoCompletedOnDate(completions, td.id, dateStr))
+      ),
+    [todos, completions, dateStr]
+  );
+
+  const doneTodoDrafts = useMemo(
+    () =>
+      todos.filter(
+        (td) => Boolean(td.id && isTodoCompletedOnDate(completions, td.id, dateStr))
+      ),
+    [todos, completions, dateStr]
+  );
 
   if (!isOpen) return null;
 
@@ -581,43 +576,59 @@ export const EventModal: React.FC<EventModalProps> = ({
 
   const handleAddTodo = () => {
     if (!newTodoTitle.trim()) return;
-    setTodos((prev) => [
-      ...prev,
-      {
-        title: newTodoTitle.trim(),
-        subEventKey: newTodoSubKey || null,
-        due_date: recurrence && newTodoSingleOnly ? dateStr : null,
-        priority: newTodoPriority,
-        subtasks: [],
-        recurrence_rule: null,
-      },
-    ]);
+    setTodos((prev) =>
+      sortDraftsByPriority([
+        ...prev,
+        {
+          clientKey: `draft-${crypto.randomUUID()}`,
+          title: newTodoTitle.trim(),
+          subEventKey: newTodoSubKey || null,
+          due_date: recurrence && newTodoSingleOnly ? dateStr : null,
+          priority: newTodoPriority,
+          subtasks: [],
+          recurrence_rule: null,
+        },
+      ])
+    );
     setNewTodoTitle('');
     setNewTodoPriority(0);
   };
 
-  const moveTodo = (fromIdx: number, toIdx: number) => {
-    if (toIdx < 0 || toIdx >= todos.length || fromIdx === toIdx) return;
+  const moveTodoByKey = (fromKey: string, delta: -1 | 1, subsetKeys: string[]) => {
+    const pos = subsetKeys.indexOf(fromKey);
+    const targetPos = pos + delta;
+    if (pos === -1 || targetPos < 0 || targetPos >= subsetKeys.length) return;
+    const targetKey = subsetKeys[targetPos];
     setTodos((prev) => {
+      const aIdx = prev.findIndex((t) => t.clientKey === fromKey);
+      const bIdx = prev.findIndex((t) => t.clientKey === targetKey);
+      if (aIdx === -1 || bIdx === -1) return prev;
       const next = [...prev];
-      const [moved] = next.splice(fromIdx, 1);
-      next.splice(toIdx, 0, moved);
+      const [moved] = next.splice(aIdx, 1);
+      next.splice(bIdx, 0, moved);
       return next;
     });
   };
 
-  const sortTodosByPriority = () => {
-    setTodos((prev) =>
-      [...prev].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
-    );
+  const reorderTodoKeys = (fromKey: string, toKey: string) => {
+    if (fromKey === toKey) return;
+    setTodos((prev) => {
+      const fromIdx = prev.findIndex((t) => t.clientKey === fromKey);
+      const toIdx = prev.findIndex((t) => t.clientKey === toKey);
+      if (fromIdx === -1 || toIdx === -1) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return sortDraftsByPriority(next);
+    });
   };
 
-  const handleAddSubtaskToTodo = (todoIdx: number) => {
-    const text = (subtaskDrafts[todoIdx] || '').trim();
+  const handleAddSubtaskToTodo = (todoKey: string) => {
+    const text = (subtaskDrafts[todoKey] || '').trim();
     if (!text) return;
     setTodos((prev) =>
-      prev.map((item, i) =>
-        i === todoIdx
+      prev.map((item) =>
+        item.clientKey === todoKey
           ? {
               ...item,
               subtasks: [
@@ -633,17 +644,17 @@ export const EventModal: React.FC<EventModalProps> = ({
           : item
       )
     );
-    setSubtaskDrafts((prev) => ({...prev, [todoIdx]: ''}));
+    setSubtaskDrafts((prev) => ({...prev, [todoKey]: ''}));
   };
 
   const handleToggleSubtask = (
-    todoIdx: number,
+    todoKey: string,
     subtaskId: string,
     isRecurringContext: boolean
   ) => {
     setTodos((prev) =>
-      prev.map((item, i) => {
-        if (i !== todoIdx) return item;
+      prev.map((item) => {
+        if (item.clientKey !== todoKey) return item;
         return {
           ...item,
           subtasks: (item.subtasks || []).map((st) => {
@@ -952,35 +963,6 @@ export const EventModal: React.FC<EventModalProps> = ({
             </div>
           )}
 
-          {/* Recurrence */}
-          {(!editingOccurrence?.isRecurring || scope === 'series') && (
-            <div ref={recurrenceSectionRef} className="space-y-2 border-t border-slate-100 pt-4">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                  <Repeat className="h-3.5 w-3.5" />
-                  <span>Wiederholung</span>
-                  <span className="font-normal text-slate-400">
-                    · {formatRecurrenceSummary(recurrence)}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowRecurrence((v) => !v)}
-                  className="text-xs font-medium text-blue-600 hover:underline"
-                >
-                  {showRecurrence ? 'Zuklappen' : 'Einstellen'}
-                </button>
-              </div>
-              {showRecurrence && (
-                <RecurrenceEditor
-                  value={recurrence}
-                  onChange={setRecurrence}
-                  defaultWeekday={defaultWeekday}
-                />
-              )}
-            </div>
-          )}
-
           {/* Sub-Events, Todos & Attachments */}
           {(!editingOccurrence?.isRecurring || scope === 'series') && (
             <>
@@ -1069,22 +1051,12 @@ export const EventModal: React.FC<EventModalProps> = ({
                 ))}
               </div>
 
-              {/* Event & Sub-Event Todos with Priority, Reorder & Subtasks */}
+              {/* Event & Sub-Event Todos with Auto Priority Sort & Subtasks */}
               <div className="space-y-2.5 border-t border-slate-100 pt-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700">
                     To-Dos für diesen Termin / Untertermine ({todos.length})
                   </span>
-                  {todos.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={sortTodosByPriority}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-                    >
-                      <ArrowUpDown className="h-3 w-3" />
-                      <span>Nach Priorität sortieren</span>
-                    </button>
-                  )}
                 </div>
 
                 <div className="flex flex-wrap gap-2">
@@ -1153,316 +1125,378 @@ export const EventModal: React.FC<EventModalProps> = ({
                   </button>
                 </div>
 
-                {todos.length > 0 && (
-                  <div className="space-y-2">
-                    {todos.map((td, idx) => {
-                      const isSingleOnly = Boolean(recurrence && td.due_date);
-                      const isRecurringContext = Boolean(recurrence && !td.due_date);
-                      const isDone = td.id
-                        ? isTodoCompletedOnDate(completions, td.id, dateStr)
-                        : false;
-                      const subtasks = td.subtasks || [];
-                      const doneSubCount = subtasks.filter((st) =>
-                        isSubtaskCompletedOnDate(st, dateStr, isRecurringContext)
-                      ).length;
-                      const isExpanded = Boolean(expandedTodoIndices[idx]);
-                      const prioMeta = getPriorityMeta(td.priority);
+                {(() => {
+                  const openKeys = openTodoDrafts.map((d) => d.clientKey);
+                  const renderTodoDraftCard = (
+                    td: ModalTodoDraft,
+                    idxInGroup: number,
+                    groupKeys: string[],
+                    isDone: boolean
+                  ) => {
+                    const isSingleOnly = Boolean(recurrence && td.due_date);
+                    const isRecurringContext = Boolean(recurrence && !td.due_date);
+                    const subtasks = td.subtasks || [];
+                    const doneSubCount = subtasks.filter((st) =>
+                      isSubtaskCompletedOnDate(st, dateStr, isRecurringContext)
+                    ).length;
+                    const isExpanded = Boolean(expandedTodoKeys[td.clientKey]);
+                    const prioMeta = getPriorityMeta(td.priority);
 
-                      return (
+                    return (
+                      <motion.div
+                        layout
+                        transition={{type: 'spring', stiffness: 420, damping: 32}}
+                        key={td.clientKey}
+                      >
                         <div
-                          key={td.id || `td-${idx}`}
-                          draggable
-                          onDragStart={() => setDragTodoIdx(idx)}
+                          draggable={!isDone}
+                          onDragStart={() => setDragTodoKey(td.clientKey)}
                           onDragOver={(e) => {
-                            if (dragTodoIdx !== null) e.preventDefault();
+                            if (dragTodoKey && dragTodoKey !== td.clientKey) e.preventDefault();
                           }}
                           onDrop={(e) => {
                             e.preventDefault();
-                            if (dragTodoIdx !== null && dragTodoIdx !== idx) {
-                              moveTodo(dragTodoIdx, idx);
+                            if (dragTodoKey && dragTodoKey !== td.clientKey) {
+                              reorderTodoKeys(dragTodoKey, td.clientKey);
                             }
-                            setDragTodoIdx(null);
+                            setDragTodoKey(null);
                           }}
-                          onDragEnd={() => setDragTodoIdx(null)}
+                          onDragEnd={() => setDragTodoKey(null)}
                           className={`rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 transition-opacity ${
-                            dragTodoIdx === idx ? 'opacity-60' : ''
+                            dragTodoKey === td.clientKey ? 'opacity-60' : ''
                           }`}
                         >
-                          <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {!isDone && (
                             <span
                               className="cursor-grab text-slate-400 hover:text-slate-600"
                               title="Zum Sortieren ziehen"
                             >
                               <GripVertical className="h-4 w-4" />
                             </span>
+                          )}
 
-                            {td.id && onSetTodoCompleted && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void onSetTodoCompleted(td.id!, dateStr, !isDone)
-                                }
-                                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
-                                  isDone
-                                    ? 'border-emerald-600 bg-emerald-600 text-white'
-                                    : 'border-slate-300 bg-white'
-                                }`}
-                                aria-label="To-Do abhaken"
-                              >
-                                {isDone && <Check className="h-3 w-3 stroke-[3]" />}
-                              </button>
-                            )}
-
-                            <input
-                              type="text"
-                              value={td.title}
-                              onChange={(e) => {
-                                const v = e.target.value;
-                                setTodos((prev) =>
-                                  prev.map((item, i) =>
-                                    i === idx ? {...item, title: v} : item
-                                  )
-                                );
-                              }}
-                              className={`min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none ${
-                                isDone ? 'text-slate-400 line-through' : 'text-slate-900'
-                              }`}
-                            />
-
-                            <select
-                              value={td.priority ?? 0}
-                              onChange={(e) => {
-                                const val = Number(e.target.value) as TodoPriority;
-                                setTodos((prev) =>
-                                  prev.map((item, i) =>
-                                    i === idx ? {...item, priority: val} : item
-                                  )
-                                );
-                              }}
-                              className={`rounded-lg border px-2 py-1 text-[11px] font-medium outline-none ${prioMeta.className}`}
-                              aria-label="Priorität ändern"
-                            >
-                              <option value={0}>Normal</option>
-                              <option value={1}>Niedrig</option>
-                              <option value={2}>Mittel</option>
-                              <option value={3}>Hoch</option>
-                            </select>
-
-                            {subEvents.length > 0 && (
-                              <select
-                                value={td.subEventKey || ''}
-                                onChange={(e) => {
-                                  const v = e.target.value || null;
-                                  setTodos((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx ? {...item, subEventKey: v} : item
-                                    )
-                                  );
-                                }}
-                                className="max-w-[130px] rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none"
-                              >
-                                <option value="">Haupttermin</option>
-                                {subEvents.map((se) => (
-                                  <option key={se.tempKey} value={se.tempKey}>
-                                    {se.title || 'Unterbereich'}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-
-                            {recurrence && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setTodos((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx
-                                        ? {
-                                            ...item,
-                                            due_date: item.due_date ? null : dateStr,
-                                            recurrence_rule: null,
-                                          }
-                                        : item
-                                    )
-                                  )
-                                }
-                                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
-                                  !isSingleOnly
-                                    ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
-                                }`}
-                                title={
-                                  !isSingleOnly
-                                    ? 'Erscheint bei jeder Wiederholung dieses Termins'
-                                    : `Erscheint einmalig nur am ${dateStr}`
-                                }
-                              >
-                                <Repeat className="h-3 w-3" />
-                                <span>{isSingleOnly ? 'Einmalig' : 'Wiederholend'}</span>
-                              </button>
-                            )}
-
-                            <div className="flex items-center gap-0.5">
-                              <button
-                                type="button"
-                                disabled={idx === 0}
-                                onClick={() => moveTodo(idx, idx - 1)}
-                                className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-30"
-                                title="Nach oben"
-                              >
-                                <ArrowUp className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={idx === todos.length - 1}
-                                onClick={() => moveTodo(idx, idx + 1)}
-                                className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-30"
-                                title="Nach unten"
-                              >
-                                <ArrowDown className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDeleteTodoTarget({
-                                    idx,
-                                    title: td.title,
-                                    id: td.id,
-                                    isDone,
-                                  })
-                                }
-                                className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                title="Entfernen / Durchstreichen"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Subtasks Collapsed Summary + Expand Toggle */}
-                          <div className="mt-2 flex items-center justify-between pl-5 text-[11px]">
+                          {td.id && onSetTodoCompleted && (
                             <button
                               type="button"
                               onClick={() =>
-                                setExpandedTodoIndices((prev) => ({
-                                  ...prev,
-                                  [idx]: !prev[idx],
-                                }))
+                                void onSetTodoCompleted(td.id!, dateStr, !isDone)
                               }
-                              className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900"
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                                isDone
+                                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                              aria-label="To-Do abhaken"
                             >
-                              {isExpanded ? (
+                              {isDone && <Check className="h-3 w-3 stroke-[3]" />}
+                            </button>
+                          )}
+
+                          <input
+                            type="text"
+                            value={td.title}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setTodos((prev) =>
+                                prev.map((item) =>
+                                  item.clientKey === td.clientKey ? {...item, title: v} : item
+                                )
+                              );
+                            }}
+                            className={`min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none ${
+                              isDone ? 'text-slate-400 line-through' : 'text-slate-900'
+                            }`}
+                          />
+
+                          <select
+                            value={td.priority ?? 0}
+                            onChange={(e) => {
+                              const val = Number(e.target.value) as TodoPriority;
+                              setTodos((prev) =>
+                                sortDraftsByPriority(
+                                  prev.map((item) =>
+                                    item.clientKey === td.clientKey
+                                      ? {...item, priority: val}
+                                      : item
+                                  )
+                                )
+                              );
+                            }}
+                            className={`rounded-lg border px-2 py-1 text-[11px] font-medium outline-none ${prioMeta.className}`}
+                            aria-label="Priorität ändern"
+                          >
+                            <option value={0}>Normal</option>
+                            <option value={1}>Niedrig</option>
+                            <option value={2}>Mittel</option>
+                            <option value={3}>Hoch</option>
+                          </select>
+
+                          {subEvents.length > 0 && (
+                            <select
+                              value={td.subEventKey || ''}
+                              onChange={(e) => {
+                                const v = e.target.value || null;
+                                setTodos((prev) =>
+                                  prev.map((item) =>
+                                    item.clientKey === td.clientKey
+                                      ? {...item, subEventKey: v}
+                                      : item
+                                  )
+                                );
+                              }}
+                              className="max-w-[130px] rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] outline-none"
+                            >
+                              <option value="">Haupttermin</option>
+                              {subEvents.map((se) => (
+                                <option key={se.tempKey} value={se.tempKey}>
+                                  {se.title || 'Unterbereich'}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+
+                          {recurrence && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTodos((prev) =>
+                                  prev.map((item) =>
+                                    item.clientKey === td.clientKey
+                                      ? {
+                                          ...item,
+                                          due_date: item.due_date ? null : dateStr,
+                                          recurrence_rule: null,
+                                        }
+                                      : item
+                                  )
+                                )
+                              }
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                                !isSingleOnly
+                                  ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                              }`}
+                              title={
+                                !isSingleOnly
+                                  ? 'Erscheint bei jeder Wiederholung dieses Termins'
+                                  : `Erscheint einmalig nur am ${dateStr}`
+                              }
+                            >
+                              <Repeat className="h-3 w-3" />
+                              <span>{isSingleOnly ? 'Einmalig' : 'Wiederholend'}</span>
+                            </button>
+                          )}
+
+                          <div className="flex items-center gap-0.5">
+                            {!isDone && groupKeys.length > 1 && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={idxInGroup === 0}
+                                  onClick={() => moveTodoByKey(td.clientKey, -1, groupKeys)}
+                                  className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-30"
+                                  title="Nach oben"
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idxInGroup === groupKeys.length - 1}
+                                  onClick={() => moveTodoByKey(td.clientKey, 1, groupKeys)}
+                                  className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-30"
+                                  title="Nach unten"
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTodos((prev) =>
+                                  prev.filter((x) => x.clientKey !== td.clientKey)
+                                )
+                              }
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                              title="To-Do direkt löschen"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Subtasks Collapsed Summary + Expand Toggle */}
+                        <div className="mt-2 flex items-center justify-between pl-5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedTodoKeys((prev) => ({
+                                ...prev,
+                                [td.clientKey]: !prev[td.clientKey],
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            )}
+                            <ListChecks className="h-3.5 w-3.5 text-slate-400" />
+                            <span>
+                              {subtasks.length > 0
+                                ? `${doneSubCount} von ${subtasks.length} abgeschlossen`
+                                : 'Unteraufgaben hinzufügen'}
+                            </span>
+                          </button>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="mt-2 space-y-1.5 border-t border-slate-200/70 pt-2 pl-5">
+                            {subtasks.map((st) => {
+                              const stDone = isSubtaskCompletedOnDate(
+                                st,
+                                dateStr,
+                                isRecurringContext
+                              );
+                              return (
+                                <div
+                                  key={st.id}
+                                  className="flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleToggleSubtask(
+                                        td.clientKey,
+                                        st.id,
+                                        isRecurringContext
+                                      )
+                                    }
+                                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                  >
+                                    <span
+                                      className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                                        stDone
+                                          ? 'border-blue-600 bg-blue-600 text-white'
+                                          : 'border-slate-300 bg-white'
+                                      }`}
+                                    >
+                                      {stDone && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                                    </span>
+                                    <span
+                                      className={`truncate ${
+                                        stDone
+                                          ? 'text-slate-400 line-through'
+                                          : 'text-slate-700'
+                                      }`}
+                                    >
+                                      {st.title}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setTodos((prev) =>
+                                        prev.map((item) =>
+                                          item.clientKey === td.clientKey
+                                            ? {
+                                                ...item,
+                                                subtasks: (item.subtasks || []).filter(
+                                                  (x) => x.id !== st.id
+                                                ),
+                                              }
+                                            : item
+                                        )
+                                      )
+                                    }
+                                    className="rounded p-0.5 text-slate-400 hover:text-red-600"
+                                    aria-label="Unteraufgabe löschen"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+
+                            <div className="flex items-center gap-1.5 pt-1">
+                              <input
+                                type="text"
+                                value={subtaskDrafts[td.clientKey] || ''}
+                                onChange={(e) =>
+                                  setSubtaskDrafts((prev) => ({
+                                    ...prev,
+                                    [td.clientKey]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleAddSubtaskToTodo(td.clientKey);
+                                  }
+                                }}
+                                placeholder="Neue Unteraufgabe..."
+                                className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs outline-none focus:border-blue-500"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleAddSubtaskToTodo(td.clientKey)}
+                                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        </div>
+                      </motion.div>
+                    );
+                  };
+
+                  return (
+                    <>
+                      {openTodoDrafts.length > 0 && (
+                        <div className="space-y-2">
+                          {openTodoDrafts.map((td, idx) =>
+                            renderTodoDraftCard(td, idx, openKeys, false)
+                          )}
+                        </div>
+                      )}
+
+                      {doneTodoDrafts.length > 0 && (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50/50">
+                          <button
+                            type="button"
+                            onClick={() => setShowCompletedTodos((v) => !v)}
+                            className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              {showCompletedTodos ? (
                                 <ChevronDown className="h-3.5 w-3.5" />
                               ) : (
                                 <ChevronRight className="h-3.5 w-3.5" />
                               )}
-                              <ListChecks className="h-3.5 w-3.5 text-slate-400" />
-                              <span>
-                                {subtasks.length > 0
-                                  ? `${doneSubCount} von ${subtasks.length} abgeschlossen`
-                                  : 'Unteraufgaben hinzufügen'}
-                              </span>
-                            </button>
-                          </div>
-
-                          {isExpanded && (
-                            <div className="mt-2 space-y-1.5 border-t border-slate-200/70 pt-2 pl-5">
-                              {subtasks.map((st) => {
-                                const stDone = isSubtaskCompletedOnDate(
-                                  st,
-                                  dateStr,
-                                  isRecurringContext
-                                );
-                                return (
-                                  <div
-                                    key={st.id}
-                                    className="flex items-center justify-between gap-2 text-xs"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleToggleSubtask(idx, st.id, isRecurringContext)
-                                      }
-                                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                    >
-                                      <span
-                                        className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
-                                          stDone
-                                            ? 'border-blue-600 bg-blue-600 text-white'
-                                            : 'border-slate-300 bg-white'
-                                        }`}
-                                      >
-                                        {stDone && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-                                      </span>
-                                      <span
-                                        className={`truncate ${
-                                          stDone
-                                            ? 'text-slate-400 line-through'
-                                            : 'text-slate-700'
-                                        }`}
-                                      >
-                                        {st.title}
-                                      </span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setTodos((prev) =>
-                                          prev.map((item, i) =>
-                                            i === idx
-                                              ? {
-                                                  ...item,
-                                                  subtasks: (item.subtasks || []).filter(
-                                                    (x) => x.id !== st.id
-                                                  ),
-                                                }
-                                              : item
-                                          )
-                                        )
-                                      }
-                                      className="rounded p-0.5 text-slate-400 hover:text-red-600"
-                                      aria-label="Unteraufgabe löschen"
-                                    >
-                                      <X className="h-3 w-3" />
-                                    </button>
-                                  </div>
-                                );
-                              })}
-
-                              <div className="flex items-center gap-1.5 pt-1">
-                                <input
-                                  type="text"
-                                  value={subtaskDrafts[idx] || ''}
-                                  onChange={(e) =>
-                                    setSubtaskDrafts((prev) => ({
-                                      ...prev,
-                                      [idx]: e.target.value,
-                                    }))
-                                  }
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      handleAddSubtaskToTodo(idx);
-                                    }
-                                  }}
-                                  placeholder="Neue Unteraufgabe..."
-                                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs outline-none focus:border-blue-500"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => handleAddSubtaskToTodo(idx)}
-                                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                                >
-                                  +
-                                </button>
-                              </div>
+                              <span>Erledigte To-Dos ({doneTodoDrafts.length})</span>
+                            </span>
+                          </button>
+                          {showCompletedTodos && (
+                            <div className="space-y-2 border-t border-slate-200/70 p-2">
+                              {doneTodoDrafts.map((td, idx) =>
+                                renderTodoDraftCard(
+                                  td,
+                                  idx,
+                                  doneTodoDrafts.map((d) => d.clientKey),
+                                  true
+                                )
+                              )}
                             </div>
                           )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               {/* Attachments (Links & Private Documents) */}
@@ -1603,40 +1637,13 @@ export const EventModal: React.FC<EventModalProps> = ({
 
           {/* Footer Actions */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
-            {editingOccurrence ? (
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={async () => {
-                  setDeleting(true);
-                  try {
-                    await onDelete(
-                      editingOccurrence,
-                      editingOccurrence.isRecurring ? scope : 'series'
-                    );
-                    onClose();
-                  } finally {
-                    setDeleting(false);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-100"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>
-                  {editingOccurrence.isRecurring && scope === 'single'
-                    ? 'Nur diesen Termin löschen'
-                    : 'Termin löschen'}
-                </span>
-              </button>
-            ) : (
-              <span className="text-xs text-slate-400">
-                {hasAnyContent
-                  ? title.trim()
-                    ? 'Änderungen werden automatisch gespeichert'
-                    : 'Titel ergänzen zum Speichern'
-                  : 'Leere Termine werden nicht gespeichert'}
-              </span>
-            )}
+            <span className="text-xs text-slate-400">
+              {hasAnyContent
+                ? title.trim()
+                  ? 'Änderungen werden automatisch gespeichert'
+                  : 'Titel ergänzen zum Speichern'
+                : 'Leere Termine werden nicht gespeichert'}
+            </span>
 
             <button
               type="button"
@@ -1648,26 +1655,6 @@ export const EventModal: React.FC<EventModalProps> = ({
           </div>
         </div>
       </div>
-
-      {/* Delete choice modal for To-Dos */}
-      <DeleteChoiceModal
-        isOpen={deleteTodoTarget !== null}
-        itemTitle={deleteTodoTarget?.title || ''}
-        isAlreadyDone={deleteTodoTarget?.isDone}
-        onCancel={() => setDeleteTodoTarget(null)}
-        onStrikeThrough={() => {
-          if (deleteTodoTarget?.id && onSetTodoCompleted) {
-            void onSetTodoCompleted(deleteTodoTarget.id, dateStr, true);
-          }
-          setDeleteTodoTarget(null);
-        }}
-        onDeletePermanent={() => {
-          if (deleteTodoTarget) {
-            setTodos((prev) => prev.filter((_, i) => i !== deleteTodoTarget.idx));
-          }
-          setDeleteTodoTarget(null);
-        }}
-      />
     </div>
   );
 };

@@ -15,7 +15,9 @@ import {
 } from './components/AttachmentPreviewModal';
 import {AuthGate} from './components/AuthGate';
 import {DayView} from './components/DayView';
+import {DeleteChoiceModal} from './components/DeleteChoiceModal';
 import {EventModal} from './components/EventModal';
+import {EventRecurrenceModal} from './components/EventRecurrenceModal';
 import {ListsView} from './components/ListsView';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {RecurrenceEditor} from './components/RecurrenceEditor';
@@ -54,7 +56,11 @@ export default function App() {
   const [modalStartTime, setModalStartTime] = useState<string>('09:00');
   const [modalEndTime, setModalEndTime] = useState<string>('10:00');
   const [editingOcc, setEditingOcc] = useState<EventOccurrence | null>(null);
-  const [focusRecurrence, setFocusRecurrence] = useState(false);
+  const [recurrenceModalOcc, setRecurrenceModalOcc] =
+    useState<EventOccurrence | null>(null);
+  const [deleteModalOcc, setDeleteModalOcc] = useState<EventOccurrence | null>(
+    null
+  );
 
   // Pending Drag/Resize confirmation for recurring events
   const [pendingMove, setPendingMove] = useState<{
@@ -135,13 +141,11 @@ export default function App() {
     setModalDate(dateStr);
     setModalStartTime(startTime);
     setModalEndTime(endTime);
-    setFocusRecurrence(false);
     setModalOpen(true);
   };
 
-  const openEditEventModal = (occ: EventOccurrence, openRecurrence = false) => {
+  const openEditEventModal = (occ: EventOccurrence) => {
     setEditingOcc(occ);
-    setFocusRecurrence(openRecurrence);
     setModalOpen(true);
   };
 
@@ -254,6 +258,9 @@ export default function App() {
                 onCreateNewEvent={() => openNewEventModal(selectedDate, '09:00', '10:00')}
                 onCreateEventAt={openNewEventModal}
                 onEditEvent={openEditEventModal}
+                onOpenEventRecurrence={setRecurrenceModalOcc}
+                onRequestDeleteEvent={setDeleteModalOcc}
+                onCreateSubEvent={planner.createSubEvent}
                 onMoveOrResize={handleMoveOrResize}
                 onToggleTodo={planner.toggleTodoCompletion}
                 onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
@@ -274,9 +281,11 @@ export default function App() {
                 completions={planner.data.completions}
                 onCreateEventAt={openNewEventModal}
                 onEditEvent={openEditEventModal}
+                onOpenEventRecurrence={setRecurrenceModalOcc}
+                onRequestDeleteEvent={setDeleteModalOcc}
+                onCreateSubEvent={planner.createSubEvent}
                 onMoveOrResize={handleMoveOrResize}
                 onToggleTodo={planner.toggleTodoCompletion}
-                onSetTodoCompleted={planner.setTodoCompleted}
                 onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
                 onCreateEventTodo={planner.createEventTodo}
                 onReassignTodo={planner.reassignTodo}
@@ -306,7 +315,6 @@ export default function App() {
                 allTodos={planner.data.todos}
                 completions={planner.data.completions}
                 onToggleTodo={planner.toggleTodoCompletion}
-                onSetTodoCompleted={planner.setTodoCompleted}
                 onQuickAddLooseTodo={(title, d, priority) =>
                   planner.createLooseTodo(title, d, null, priority ?? 0)
                 }
@@ -395,13 +403,45 @@ export default function App() {
         initialStartTime={modalStartTime}
         initialEndTime={modalEndTime}
         editingOccurrence={editingOcc}
-        focusRecurrenceInitially={focusRecurrence}
         onSave={planner.saveEvent}
-        onDelete={async (occ, scope) => {
-          await planner.deleteEvent(occ.event, occ.originalDate, scope);
-        }}
         onSetTodoCompleted={planner.setTodoCompleted}
         onOpenAttachment={handleOpenAttachment}
+      />
+
+      {/* Event Recurrence Modal */}
+      <EventRecurrenceModal
+        occurrence={recurrenceModalOcc}
+        onClose={() => setRecurrenceModalOcc(null)}
+        onSave={planner.updateEventRecurrence}
+      />
+
+      {/* Event Cancel / Delete Choice Modal */}
+      <DeleteChoiceModal
+        isOpen={deleteModalOcc !== null}
+        itemTitle={deleteModalOcc?.title || ''}
+        isRecurring={Boolean(deleteModalOcc?.isRecurring)}
+        occurrenceDate={deleteModalOcc?.originalDate || ''}
+        isCancelled={Boolean(deleteModalOcc?.isCancelled)}
+        onCancel={() => setDeleteModalOcc(null)}
+        onToggleCancel={async (scope) => {
+          if (!deleteModalOcc) return;
+          await planner.setEventCancelled(
+            deleteModalOcc.event,
+            deleteModalOcc.originalDate,
+            scope,
+            !deleteModalOcc.isCancelled
+          );
+          setDeleteModalOcc(null);
+        }}
+        onDeletePermanent={async (scope) => {
+          if (!deleteModalOcc) return;
+          await planner.deleteEvent(
+            deleteModalOcc.event,
+            deleteModalOcc.originalDate,
+            scope
+          );
+          setDeleteModalOcc(null);
+        }}
       />
 
       {/* Image Attachment Preview Modal */}

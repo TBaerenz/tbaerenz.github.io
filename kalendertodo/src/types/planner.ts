@@ -36,6 +36,7 @@ export interface CalendarEvent {
   start_at: string;
   end_at: string;
   recurrence_rule: RecurrenceRule | null;
+  is_cancelled?: boolean;
   created_at: string;
 }
 
@@ -45,6 +46,7 @@ export interface EventException {
   event_id: string;
   occurrence_date: string; // YYYY-MM-DD of original occurrence
   is_deleted: boolean;
+  is_cancelled?: boolean | null;
   override_title: string | null;
   override_start_at: string | null;
   override_end_at: string | null;
@@ -132,6 +134,7 @@ export interface EventOccurrence {
   categoryName: string | null;
   isRecurring: boolean;
   hasException: boolean;
+  isCancelled: boolean;
   subEvents: SubEvent[];
   todos: TodoItem[];
   attachments: AttachmentItem[];

@@ -21,7 +21,6 @@ import type {
   TodoSubtask,
 } from '../types/planner';
 import {getPriorityMeta} from '../utils/recurrence';
-import {DeleteChoiceModal} from './DeleteChoiceModal';
 
 const LIST_COLORS = [
   '#2563EB',
@@ -84,7 +83,6 @@ export const ListsView: React.FC<ListsViewProps> = ({
   const [expandedItemIds, setExpandedItemIds] = useState<Set<string>>(new Set());
   const [subtaskInputs, setSubtaskInputs] = useState<Record<string, string>>({});
   const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
-  const [deleteTargetItem, setDeleteTargetItem] = useState<CustomListItem | null>(null);
 
   useEffect(() => {
     if (lists.length === 0) {
@@ -640,9 +638,9 @@ export const ListsView: React.FC<ListsViewProps> = ({
 
                               <button
                                 type="button"
-                                onClick={() => setDeleteTargetItem(item)}
+                                onClick={() => void onDeleteItem(item.id)}
                                 className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                title="Durchstreichen oder ganz löschen"
+                                title="Eintrag löschen"
                               >
                                 <Trash2 className="h-4 w-4" />
                               </button>
@@ -729,25 +727,6 @@ export const ListsView: React.FC<ListsViewProps> = ({
           )}
         </div>
       </div>
-
-      <DeleteChoiceModal
-        isOpen={deleteTargetItem !== null}
-        itemTitle={deleteTargetItem?.title || ''}
-        isAlreadyDone={deleteTargetItem?.is_done}
-        onCancel={() => setDeleteTargetItem(null)}
-        onStrikeThrough={async () => {
-          if (deleteTargetItem) {
-            await onUpdateItem(deleteTargetItem.id, {is_done: true});
-          }
-          setDeleteTargetItem(null);
-        }}
-        onDeletePermanent={async () => {
-          if (deleteTargetItem) {
-            await onDeleteItem(deleteTargetItem.id);
-          }
-          setDeleteTargetItem(null);
-        }}
-      />
     </div>
   );
 };
