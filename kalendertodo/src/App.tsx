@@ -3,6 +3,7 @@ import {
   CalendarDays,
   CalendarRange,
   CheckSquare,
+  ListChecks,
   Plus,
   Settings,
   WifiOff,
@@ -15,6 +16,7 @@ import {
 import {AuthGate} from './components/AuthGate';
 import {DayView} from './components/DayView';
 import {EventModal} from './components/EventModal';
+import {ListsView} from './components/ListsView';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {RecurrenceEditor} from './components/RecurrenceEditor';
 import {SeriesScopeModal} from './components/SeriesScopeModal';
@@ -79,14 +81,12 @@ export default function App() {
     }
   };
 
-  // Keep selected date synced if modal opens via "+ Termin"
   useEffect(() => {
     if (!modalOpen) {
       setModalDate(selectedDate);
     }
   }, [selectedDate, modalOpen]);
 
-  // Close Loose Todo Recurrence modal on Escape key
   useEffect(() => {
     if (!editingLooseTodo) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -96,7 +96,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [editingLooseTodo]);
 
-  // Expand occurrences for the current visible week (or selected date)
   const visibleDates = useMemo(() => {
     const week = getWeekDates(selectedDate);
     return week.includes(selectedDate) ? week : [...week, selectedDate];
@@ -183,6 +182,7 @@ export default function App() {
               {key: 'week', label: 'Woche'},
               {key: 'day', label: 'Tag'},
               {key: 'list', label: 'To-Do-Liste'},
+              {key: 'lists', label: 'Listen'},
               {key: 'settings', label: 'Einstellungen'},
             ] as const
           ).map((tab) => (
@@ -250,6 +250,8 @@ export default function App() {
                   setFocusedOccurrenceKey(focusKey || null);
                   setViewMode('day');
                 }}
+                onSwitchView={setViewMode}
+                onCreateNewEvent={() => openNewEventModal(selectedDate, '09:00', '10:00')}
                 onCreateEventAt={openNewEventModal}
                 onEditEvent={openEditEventModal}
                 onMoveOrResize={handleMoveOrResize}
@@ -274,9 +276,16 @@ export default function App() {
                 onEditEvent={openEditEventModal}
                 onMoveOrResize={handleMoveOrResize}
                 onToggleTodo={planner.toggleTodoCompletion}
+                onSetTodoCompleted={planner.setTodoCompleted}
                 onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
                 onCreateEventTodo={planner.createEventTodo}
                 onReassignTodo={planner.reassignTodo}
+                onReorderEventTodos={planner.reorderEventTodos}
+                onUpdateTodoFields={planner.updateTodoFields}
+                onToggleTodoSubtask={planner.toggleTodoSubtask}
+                onAddTodoSubtask={planner.addTodoSubtask}
+                onDeleteTodoSubtask={planner.deleteTodoSubtask}
+                onDeleteTodo={planner.deleteTodo}
                 onOpenLooseTodoRecurrence={(todo) => {
                   setEditingLooseTodo(todo);
                   setLooseTodoRule(todo.recurrence_rule);
@@ -297,9 +306,31 @@ export default function App() {
                 allTodos={planner.data.todos}
                 completions={planner.data.completions}
                 onToggleTodo={planner.toggleTodoCompletion}
-                onQuickAddLooseTodo={(title, d) => planner.createLooseTodo(title, d)}
-                onDeleteLooseTodo={planner.deleteTodo}
+                onSetTodoCompleted={planner.setTodoCompleted}
+                onQuickAddLooseTodo={(title, d, priority) =>
+                  planner.createLooseTodo(title, d, null, priority ?? 0)
+                }
+                onUpdateTodoFields={planner.updateTodoFields}
+                onToggleTodoSubtask={planner.toggleTodoSubtask}
+                onAddTodoSubtask={planner.addTodoSubtask}
+                onDeleteTodoSubtask={planner.deleteTodoSubtask}
+                onDeleteTodo={planner.deleteTodo}
                 onReassignTodo={planner.reassignTodo}
+              />
+            )}
+
+            {viewMode === 'lists' && (
+              <ListsView
+                lists={planner.data.customLists}
+                items={planner.data.customListItems}
+                schemaNeedsMigration={planner.schemaNeedsMigration}
+                onCreateList={planner.createCustomList}
+                onUpdateList={planner.updateCustomList}
+                onDeleteList={planner.deleteCustomList}
+                onCreateItem={planner.createCustomListItem}
+                onUpdateItem={planner.updateCustomListItem}
+                onDeleteItem={planner.deleteCustomListItem}
+                onReorderItems={planner.reorderCustomListItems}
               />
             )}
 
@@ -317,13 +348,14 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Bottom Thumb Navigation (<= 15% sticky budget) */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-4 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden">
+      {/* Mobile Bottom Thumb Navigation (<= 15% sticky budget, 5 tabs) */}
+      <nav className="fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden">
         {(
           [
             {key: 'day', label: 'Tag', icon: CalendarDays},
             {key: 'week', label: 'Woche', icon: CalendarRange},
-            {key: 'list', label: 'Liste', icon: CheckSquare},
+            {key: 'list', label: 'To-Dos', icon: CheckSquare},
+            {key: 'lists', label: 'Listen', icon: ListChecks},
             {key: 'settings', label: 'Settings', icon: Settings},
           ] as const
         ).map((item) => {
@@ -358,6 +390,7 @@ export default function App() {
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         categories={planner.data.categories}
+        completions={planner.data.completions}
         initialDate={modalDate}
         initialStartTime={modalStartTime}
         initialEndTime={modalEndTime}
@@ -367,6 +400,7 @@ export default function App() {
         onDelete={async (occ, scope) => {
           await planner.deleteEvent(occ.event, occ.originalDate, scope);
         }}
+        onSetTodoCompleted={planner.setTodoCompleted}
         onOpenAttachment={handleOpenAttachment}
       />
 

@@ -1,17 +1,22 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {
+  ArrowDown,
   ArrowRightLeft,
+  ArrowUp,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   FileText,
   GripVertical,
   Link2,
+  ListChecks,
   ListTodo,
   Plus,
   Repeat,
   Settings2,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -20,6 +25,8 @@ import type {
   EventOccurrence,
   TodoCompletion,
   TodoItem,
+  TodoPriority,
+  TodoSubtask,
 } from '../types/planner';
 import {computeEventTheme} from '../utils/color';
 import {
@@ -33,7 +40,13 @@ import {
   snapMinutes,
   toLocalDateStr,
 } from '../utils/date';
-import {getLooseTodosForDate, isTodoCompletedOnDate} from '../utils/recurrence';
+import {
+  getLooseTodosForDate,
+  getPriorityMeta,
+  isSubtaskCompletedOnDate,
+  isTodoCompletedOnDate,
+} from '../utils/recurrence';
+import {DeleteChoiceModal} from './DeleteChoiceModal';
 
 interface DayViewProps {
   selectedDate: string;
@@ -52,6 +65,11 @@ interface DayViewProps {
     newEndIso: string
   ) => void;
   onToggleTodo: (todoId: string, dateStr: string) => void;
+  onSetTodoCompleted: (
+    todoId: string,
+    dateStr: string,
+    completed: boolean
+  ) => Promise<void>;
   onQuickAddLooseTodo: (title: string, dateStr: string) => Promise<void>;
   onCreateEventTodo: (
     eventId: string,
@@ -64,6 +82,20 @@ interface DayViewProps {
     targetSubEventId: string | null,
     fallbackDueDate?: string
   ) => Promise<void>;
+  onReorderEventTodos: (orderedTodoIds: string[]) => Promise<void>;
+  onUpdateTodoFields: (
+    todoId: string,
+    patch: {title?: string; priority?: TodoPriority; subtasks?: TodoSubtask[]}
+  ) => Promise<void>;
+  onToggleTodoSubtask: (
+    todoId: string,
+    subtaskId: string,
+    dateStr: string,
+    isRecurringContext: boolean
+  ) => Promise<void>;
+  onAddTodoSubtask: (todoId: string, title: string) => Promise<void>;
+  onDeleteTodoSubtask: (todoId: string, subtaskId: string) => Promise<void>;
+  onDeleteTodo: (todoId: string) => Promise<void>;
   onOpenLooseTodoRecurrence: (todo: TodoItem) => void;
   onOpenAttachment: (att: AttachmentItem) => void;
 }
@@ -91,7 +123,8 @@ interface ConnectorLine {
 type DropTarget =
   | {type: 'event'; occurrenceKey: string; eventId: string}
   | {type: 'sub'; occurrenceKey: string; eventId: string; subEventId: string}
-  | {type: 'loose'};
+  | {type: 'loose'}
+  | {type: 'todoReorder'; targetTodoId: string; eventId: string};
 
 const DAY_HOUR_HEIGHT_KEY = 'kalendertodo-day-hour-height';
 
@@ -107,9 +140,16 @@ export const DayView: React.FC<DayViewProps> = ({
   onEditEvent,
   onMoveOrResize,
   onToggleTodo,
+  onSetTodoCompleted,
   onQuickAddLooseTodo,
   onCreateEventTodo,
   onReassignTodo,
+  onReorderEventTodos,
+  onUpdateTodoFields,
+  onToggleTodoSubtask,
+  onAddTodoSubtask,
+  onDeleteTodoSubtask,
+  onDeleteTodo,
   onOpenLooseTodoRecurrence,
   onOpenAttachment,
 }) => {
@@ -145,31 +185,31 @@ export const DayView: React.FC<DayViewProps> = ({
     }
   }, [hourHeight]);
 
-  // Collapsed individual element IDs (toggled by clicking small tabs on event edge)
   const [collapsedItemIds, setCollapsedItemIds] = useState<Set<string>>(new Set());
-  // Mobile portrait overlay sheet state
+  const [expandedTodoIds, setExpandedTodoIds] = useState<Set<string>>(new Set());
+  const [subtaskInputs, setSubtaskInputs] = useState<Record<string, string>>({});
+  const [deleteTargetTodo, setDeleteTargetTodo] = useState<{
+    todo: TodoItem;
+    isDone: boolean;
+  } | null>(null);
+
   const [mobileOverlayOccKey, setMobileOverlayOccKey] = useState<string | null>(null);
   const [mobileQuickTitle, setMobileQuickTitle] = useState('');
   const [mobileQuickSubId, setMobileQuickSubId] = useState('');
 
-  // Quick-add "+" popover on right edge of an event
   const [quickAdd, setQuickAdd] = useState<{
     occurrenceKey: string;
     subEventId: string;
     title: string;
   } | null>(null);
 
-  // Icon-only assign popover state
   const [assignPopoverTodoId, setAssignPopoverTodoId] = useState<string | null>(null);
-
-  // Drag-and-Drop To-Do reassignment state
   const [draggingTodoId, setDraggingTodoId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
 
   const [looseInput, setLooseInput] = useState('');
   const [isSplitLayout, setIsSplitLayout] = useState<boolean>(false);
 
-  // Drag-to-create (activated only on drag > 6px OR hold >= 350ms), resize, and ruler zoom
   const [createDrag, setCreateDrag] = useState<{
     startMinutes: number;
     currentMinutes: number;
@@ -186,8 +226,10 @@ export const DayView: React.FC<DayViewProps> = ({
   } | null>(null);
 
   const pendingCreateRef = useRef<{
+    startClientX: number;
     startClientY: number;
     startMinutes: number;
+    pointerType: string;
     timerId: number;
     activated: boolean;
   } | null>(null);
@@ -200,7 +242,6 @@ export const DayView: React.FC<DayViewProps> = ({
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
   const [lines, setLines] = useState<ConnectorLine[]>([]);
 
-  // Detect Desktop OR Mobile Landscape -> Side-by-side split with connecting lines
   useEffect(() => {
     const checkLayout = () => {
       const wide = window.innerWidth >= 768;
@@ -241,7 +282,7 @@ export const DayView: React.FC<DayViewProps> = ({
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !deleteTargetTodo) {
         setQuickAdd(null);
         setAssignPopoverTodoId(null);
         setMobileOverlayOccKey(null);
@@ -254,9 +295,8 @@ export const DayView: React.FC<DayViewProps> = ({
       document.removeEventListener('pointerdown', handleDocPointerDown, true);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [quickAdd, assignPopoverTodoId, mobileOverlayOccKey]);
+  }, [quickAdd, assignPopoverTodoId, mobileOverlayOccKey, deleteTargetTodo]);
 
-  // Build stacked cards for the right-hand side; if an event is focused, bring its items to top!
   const rightCards = useMemo<RightColumnCard[]>(() => {
     const cards: RightColumnCard[] = [];
 
@@ -319,7 +359,6 @@ export const DayView: React.FC<DayViewProps> = ({
       const aRect = anchorEl.getBoundingClientRect();
       const cRect = cardEl.getBoundingClientRect();
 
-      // Skip lines whose anchor or card is scrolled completely outside the canvas area
       if (aRect.bottom < scrollerRect.top + 4 || aRect.top > scrollerRect.bottom - 4) {
         continue;
       }
@@ -358,7 +397,7 @@ export const DayView: React.FC<DayViewProps> = ({
   useLayoutEffect(() => {
     const frame = requestAnimationFrame(recomputeLines);
     return () => cancelAnimationFrame(frame);
-  }, [recomputeLines, hourHeight]);
+  }, [recomputeLines, hourHeight, expandedTodoIds]);
 
   useEffect(() => {
     const onResize = () => requestAnimationFrame(recomputeLines);
@@ -385,7 +424,6 @@ export const DayView: React.FC<DayViewProps> = ({
     [hourHeight]
   );
 
-  // Handle pending create (drag > 6px or hold >= 350ms), active create, resize, and ruler zoom
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
       if (rulerZoom) {
@@ -406,8 +444,15 @@ export const DayView: React.FC<DayViewProps> = ({
       }
 
       if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
-        if (Math.abs(e.clientY - pendingCreateRef.current.startClientY) > 6) {
+        const dx = Math.abs(e.clientX - pendingCreateRef.current.startClientX);
+        const dy = Math.abs(e.clientY - pendingCreateRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
           window.clearTimeout(pendingCreateRef.current.timerId);
+          if (pendingCreateRef.current.pointerType === 'touch') {
+            // Touch movement means scroll — never create!
+            pendingCreateRef.current = null;
+            return;
+          }
           pendingCreateRef.current.activated = true;
           setCreateDrag({
             startMinutes: pendingCreateRef.current.startMinutes,
@@ -431,6 +476,16 @@ export const DayView: React.FC<DayViewProps> = ({
       }
     };
 
+    const onCancel = () => {
+      if (pendingCreateRef.current) {
+        window.clearTimeout(pendingCreateRef.current.timerId);
+        pendingCreateRef.current = null;
+      }
+      setCreateDrag(null);
+      setResizeDrag(null);
+      setRulerZoom(null);
+    };
+
     const onUp = () => {
       if (rulerZoom) {
         setRulerZoom(null);
@@ -442,7 +497,6 @@ export const DayView: React.FC<DayViewProps> = ({
         window.clearTimeout(pendingCreateRef.current.timerId);
         pendingCreateRef.current = null;
         if (!wasActivated) {
-          // Simple click on empty timeline space -> clear focus!
           onFocusOccurrence(null);
           return;
         }
@@ -479,9 +533,11 @@ export const DayView: React.FC<DayViewProps> = ({
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
     };
   }, [
     rulerZoom,
@@ -501,6 +557,35 @@ export const DayView: React.FC<DayViewProps> = ({
       else next.add(itemId);
       return next;
     });
+  };
+
+  const toggleTodoExpand = (todoId: string) => {
+    setExpandedTodoIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(todoId)) next.delete(todoId);
+      else next.add(todoId);
+      return next;
+    });
+  };
+
+  const moveTodoWithinEvent = async (
+    occ: EventOccurrence,
+    todoId: string,
+    delta: -1 | 1
+  ) => {
+    const ids = occ.todos.map((t) => t.id);
+    const idx = ids.indexOf(todoId);
+    const targetIdx = idx + delta;
+    if (idx === -1 || targetIdx < 0 || targetIdx >= ids.length) return;
+    const next = [...ids];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    await onReorderEventTodos(next);
+  };
+
+  const cycleTodoPriority = async (todo: TodoItem) => {
+    const nextPriority = (((todo.priority ?? 0) + 1) % 4) as TodoPriority;
+    await onUpdateTodoFields(todo.id, {priority: nextPriority});
   };
 
   const hours = Array.from({length: 24}, (_, i) => i);
@@ -588,9 +673,85 @@ export const DayView: React.FC<DayViewProps> = ({
     );
   };
 
+  const renderSubtasksSection = (todo: TodoItem, isRecurringContext: boolean) => {
+    const subtasks = todo.subtasks || [];
+    const isExpanded = expandedTodoIds.has(todo.id);
+    if (!isExpanded) return null;
+
+    return (
+      <div
+        className="mt-2 space-y-1.5 border-t border-current/15 pt-2 pl-6"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {subtasks.map((st) => {
+          const stDone = isSubtaskCompletedOnDate(st, selectedDate, isRecurringContext);
+          return (
+            <div key={st.id} className="flex items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() =>
+                  void onToggleTodoSubtask(todo.id, st.id, selectedDate, isRecurringContext)
+                }
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              >
+                <span
+                  className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                    stDone
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-current/40 bg-white/80'
+                  }`}
+                >
+                  {stDone && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                </span>
+                <span className={`truncate ${stDone ? 'line-through opacity-55' : ''}`}>
+                  {st.title}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void onDeleteTodoSubtask(todo.id, st.id)}
+                className="rounded p-0.5 opacity-50 hover:opacity-100"
+                aria-label="Unteraufgabe entfernen"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        })}
+
+        <form
+          className="flex items-center gap-1.5 pt-0.5"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const val = (subtaskInputs[todo.id] || '').trim();
+            if (!val) return;
+            await onAddTodoSubtask(todo.id, val);
+            setSubtaskInputs((prev) => ({...prev, [todo.id]: ''}));
+          }}
+        >
+          <input
+            type="text"
+            value={subtaskInputs[todo.id] || ''}
+            onChange={(e) =>
+              setSubtaskInputs((prev) => ({...prev, [todo.id]: e.target.value}))
+            }
+            placeholder="Unteraufgabe hinzufügen..."
+            className="min-w-0 flex-1 rounded-lg border border-current/20 bg-white/90 px-2 py-1 text-[11px] text-slate-900 outline-none focus:border-blue-500"
+          />
+          <button
+            type="submit"
+            className="rounded-lg border border-current/20 bg-white/90 px-2 py-1 text-[11px] font-semibold text-slate-800 hover:bg-white"
+          >
+            +
+          </button>
+        </form>
+      </div>
+    );
+  };
+
   return (
     <div className="flex h-full flex-col bg-white">
-      {/* Sub-Header: Date Stepper + Focus Reset */}
+      {/* Sub-Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 lg:px-6">
         <div className="flex items-center gap-2">
           <button
@@ -644,7 +805,7 @@ export const DayView: React.FC<DayViewProps> = ({
         </div>
       </div>
 
-      {/* Loose Day To-Dos Strip (Also Drop Zone to detach Event To-Dos) */}
+      {/* Loose Day To-Dos Strip */}
       <div
         onDragOver={(e) => {
           if (!draggingTodoId) return;
@@ -706,6 +867,13 @@ export const DayView: React.FC<DayViewProps> = ({
           <div className="mt-2 flex flex-wrap gap-1.5">
             {looseTodos.map((todo) => {
               const done = isTodoCompletedOnDate(completions, todo.id, selectedDate);
+              const prio = getPriorityMeta(todo.priority);
+              const subtasks = todo.subtasks || [];
+              const doneSub = subtasks.filter((st) =>
+                isSubtaskCompletedOnDate(st, selectedDate, Boolean(todo.recurrence_rule))
+              ).length;
+              const isExpanded = expandedTodoIds.has(todo.id);
+
               return (
                 <div key={todo.id} className="relative">
                   <div
@@ -719,51 +887,79 @@ export const DayView: React.FC<DayViewProps> = ({
                       setDraggingTodoId(null);
                       setDropTarget(null);
                     }}
-                    className={`inline-flex cursor-grab items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs active:cursor-grabbing ${
+                    className={`rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs ${
                       draggingTodoId === todo.id ? 'opacity-50' : ''
                     }`}
                   >
-                    <GripVertical className="h-3 w-3 shrink-0 text-slate-300" />
-                    <button
-                      type="button"
-                      onClick={() => onToggleTodo(todo.id, selectedDate)}
-                      className="flex items-center gap-1.5 text-left"
-                    >
-                      <span
-                        className={`flex h-4 w-4 items-center justify-center rounded border ${
+                    <div className="flex items-center gap-1">
+                      <GripVertical className="h-3 w-3 shrink-0 cursor-grab text-slate-300" />
+                      <button
+                        type="button"
+                        onClick={() => onToggleTodo(todo.id, selectedDate)}
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
                           done
                             ? 'border-blue-600 bg-blue-600 text-white'
                             : 'border-slate-300 bg-white'
                         }`}
+                        aria-label="Abhaken"
                       >
                         {done && <Check className="h-3 w-3" />}
-                      </span>
-                      <span className={done ? 'text-slate-400 line-through' : 'text-slate-800'}>
-                        {todo.title}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      data-day-popover-trigger="true"
-                      onClick={() =>
-                        setAssignPopoverTodoId((prev) => (prev === todo.id ? null : todo.id))
-                      }
-                      className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                      title="Termin oder Untertermin zuweisen"
-                      aria-label="Zuweisen"
-                    >
-                      <ArrowRightLeft className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenLooseTodoRecurrence(todo)}
-                      className={`rounded p-0.5 hover:bg-slate-100 ${
-                        todo.recurrence_rule ? 'text-blue-600' : 'text-slate-400'
-                      }`}
-                      title="Wiederholung einstellen"
-                    >
-                      <Settings2 className="h-3 w-3" />
-                    </button>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleTodoExpand(todo.id)}
+                        className="flex min-w-0 items-center gap-1.5 text-left"
+                        title="Klicken für Unteraufgaben"
+                      >
+                        <span className={done ? 'text-slate-400 line-through' : 'text-slate-800'}>
+                          {todo.title}
+                        </span>
+                        {prio.shortLabel && (
+                          <span className={`rounded border px-1 py-0.5 text-[10px] font-medium ${prio.className}`}>
+                            {prio.shortLabel}
+                          </span>
+                        )}
+                        {subtasks.length > 0 && (
+                          <span className="font-mono-tabular text-[10px] text-slate-500">
+                            · {doneSub} von {subtasks.length} abgeschlossen
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        data-day-popover-trigger="true"
+                        onClick={() =>
+                          setAssignPopoverTodoId((prev) => (prev === todo.id ? null : todo.id))
+                        }
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        title="Termin oder Untertermin zuweisen"
+                        aria-label="Zuweisen"
+                      >
+                        <ArrowRightLeft className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenLooseTodoRecurrence(todo)}
+                        className={`rounded p-0.5 hover:bg-slate-100 ${
+                          todo.recurrence_rule ? 'text-blue-600' : 'text-slate-400'
+                        }`}
+                        title="Wiederholung einstellen"
+                      >
+                        <Settings2 className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTargetTodo({todo, isDone: done})}
+                        className="rounded p-0.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        title="Entfernen / Durchstreichen"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+
+                    {isExpanded && renderSubtasksSection(todo, Boolean(todo.recurrence_rule))}
                   </div>
 
                   {assignPopoverTodoId === todo.id && (
@@ -778,9 +974,8 @@ export const DayView: React.FC<DayViewProps> = ({
         )}
       </div>
 
-      {/* Main Split Workspace (Desktop/Landscape) OR Compact Timeline (Mobile Portrait) */}
+      {/* Main Split Workspace */}
       <div ref={splitCanvasRef} className="relative flex flex-1 overflow-hidden bg-white">
-        {/* SVG Connecting Lines Layer (z-10: ABOVE grid lines, BELOW z-20+ event cards) */}
         {isSplitLayout && lines.length > 0 && (
           <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full">
             {lines.map((ln) => {
@@ -800,10 +995,10 @@ export const DayView: React.FC<DayViewProps> = ({
           </svg>
         )}
 
-        {/* Left Column: Scrollable 24h Day Timeline (no z-index so event cards participate in canvas stacking) */}
+        {/* Left Column: Scrollable 24h Day Timeline (touch-pan-y safe scrolling) */}
         <div
           ref={timelineScrollRef}
-          className={`overflow-y-auto bg-transparent ${
+          className={`overflow-y-auto bg-transparent touch-pan-y ${
             isSplitLayout ? 'w-[54%] border-r border-slate-200 lg:w-[56%]' : 'w-full'
           }`}
         >
@@ -824,7 +1019,9 @@ export const DayView: React.FC<DayViewProps> = ({
               }
 
               const startMinutes = yToMinutes(e.clientY);
-              const startClientY = e.clientY;
+              const pointerType = e.pointerType || 'mouse';
+              const holdMs = pointerType === 'touch' ? 500 : 350;
+
               const timerId = window.setTimeout(() => {
                 if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
                   pendingCreateRef.current.activated = true;
@@ -833,11 +1030,13 @@ export const DayView: React.FC<DayViewProps> = ({
                     currentMinutes: startMinutes,
                   });
                 }
-              }, 350);
+              }, holdMs);
 
               pendingCreateRef.current = {
-                startClientY,
+                startClientX: e.clientX,
+                startClientY: e.clientY,
                 startMinutes,
+                pointerType,
                 timerId,
                 activated: false,
               };
@@ -861,7 +1060,7 @@ export const DayView: React.FC<DayViewProps> = ({
                   pointerOffsetInScroller: e.clientY - scrollerRect.top,
                 });
               }}
-              className="relative z-20 cursor-ns-resize border-r border-slate-200 bg-slate-50/95 select-none hover:bg-slate-100"
+              className="relative z-20 cursor-ns-resize touch-none border-r border-slate-200 bg-slate-50/95 select-none hover:bg-slate-100"
               title="Nach oben oder unten ziehen, um die Zeitskala zu stauchen oder zu strecken"
             >
               {hours.map((h) => (
@@ -892,7 +1091,7 @@ export const DayView: React.FC<DayViewProps> = ({
                 </div>
               ))}
 
-              {/* Drag-to-Create / Long-press preview */}
+              {/* Drag-to-Create Preview */}
               {createDrag && (
                 <div
                   className="pointer-events-none absolute left-2 right-6 z-30 rounded-xl border border-blue-500 bg-blue-500/15 px-3 py-1.5"
@@ -942,13 +1141,6 @@ export const DayView: React.FC<DayViewProps> = ({
                   focusedOccurrenceKey !== null &&
                   focusedOccurrenceKey !== occ.occurrenceKey;
 
-                const isOverlapping = occ.overlapCount > 1;
-                const widthPct = isOverlapping ? 70 : 100;
-                const leftPct =
-                  occ.overlapCount > 1
-                    ? occ.overlapIndex * (30 / (occ.overlapCount - 1))
-                    : 0;
-
                 const tabItems = [
                   ...occ.todos.map((t) => ({id: t.id, kind: 'todo' as const, title: t.title})),
                   ...occ.attachments.map((a) => ({
@@ -963,12 +1155,11 @@ export const DayView: React.FC<DayViewProps> = ({
                   dropTarget?.type === 'event' &&
                   dropTarget.occurrenceKey === occ.occurrenceKey;
 
-                // Ensure event cards stack above z-10 SVG lines, ordered by overlapIndex
                 const cardZIndex = isQuickAddOpen
                   ? 50
                   : isFocused
                     ? 35
-                    : 20 + occ.overlapIndex;
+                    : 20 + occ.layoutZOffset;
 
                 return (
                   <div
@@ -992,6 +1183,7 @@ export const DayView: React.FC<DayViewProps> = ({
                         setDropTarget((prev) =>
                           prev &&
                           prev.type !== 'loose' &&
+                          prev.type !== 'todoReorder' &&
                           prev.occurrenceKey === occ.occurrenceKey
                             ? null
                             : prev
@@ -1015,8 +1207,8 @@ export const DayView: React.FC<DayViewProps> = ({
                     style={{
                       top: topPx,
                       height: heightPx,
-                      left: `calc(${leftPct}% + 8px)`,
-                      width: `calc(${widthPct}% - 26px)`,
+                      left: `calc(${occ.layoutLeftPct}% + 8px)`,
+                      width: `calc(${occ.layoutWidthPct}% - 26px)`,
                       zIndex: cardZIndex,
                     }}
                   >
@@ -1071,7 +1263,7 @@ export const DayView: React.FC<DayViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Sub-events inside block (also individual drop targets for To-Dos) */}
+                      {/* Sub-events inside block */}
                       {occ.subEvents.length > 0 && heightPx >= 64 && (
                         <div className="mt-2 space-y-1 overflow-y-auto pr-1">
                           {occ.subEvents.map((se) => {
@@ -1145,7 +1337,7 @@ export const DayView: React.FC<DayViewProps> = ({
                           e.stopPropagation();
                           setResizeDrag({occ, endMinutes: occ.endMinutes});
                         }}
-                        className="absolute bottom-0 left-0 right-0 h-2.5 cursor-ns-resize opacity-0 transition-opacity group-hover:opacity-100"
+                        className="absolute bottom-0 left-0 right-0 h-2.5 touch-none cursor-ns-resize opacity-0 transition-opacity group-hover:opacity-100"
                         title="Dauer ziehen"
                       >
                         <div className="mx-auto mt-1 h-0.5 w-8 rounded-full bg-current opacity-60" />
@@ -1190,7 +1382,6 @@ export const DayView: React.FC<DayViewProps> = ({
                         );
                       })}
 
-                      {/* "+" Quick-Add Tab Button */}
                       <button
                         type="button"
                         data-day-popover-trigger="true"
@@ -1227,7 +1418,7 @@ export const DayView: React.FC<DayViewProps> = ({
                       </button>
                     </div>
 
-                    {/* Quick-Add Popover (Desktop / Split) */}
+                    {/* Quick-Add Popover */}
                     {isQuickAddOpen && quickAdd && (
                       <div
                         data-day-popover="true"
@@ -1340,7 +1531,7 @@ export const DayView: React.FC<DayViewProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Auto-Expanded Lighter Boxes (Desktop & Mobile Landscape) */}
+        {/* Right Column: Expanded Cards with Priority, Reordering, Subtasks & Delete Choice */}
         {isSplitLayout && (
           <div
             ref={rightColumnRef}
@@ -1384,21 +1575,80 @@ export const DayView: React.FC<DayViewProps> = ({
                     focusedOccurrenceKey !== card.occurrence.occurrenceKey;
 
                   if (card.kind === 'todo' && card.todo) {
+                    const todo = card.todo;
                     const done = isTodoCompletedOnDate(
                       completions,
-                      card.todo.id,
+                      todo.id,
                       selectedDate
                     );
-                    const isBeingDragged = draggingTodoId === card.todo.id;
+                    const isBeingDragged = draggingTodoId === todo.id;
+                    const isExpanded = expandedTodoIds.has(todo.id);
+                    const subtasks = todo.subtasks || [];
+                    const isRecurringContext = Boolean(
+                      card.occurrence.isRecurring && !todo.due_date
+                    );
+                    const doneSubCount = subtasks.filter((st) =>
+                      isSubtaskCompletedOnDate(st, selectedDate, isRecurringContext)
+                    ).length;
+                    const prioMeta = getPriorityMeta(todo.priority);
+                    const eventTodoIndex = card.occurrence.todos.findIndex(
+                      (t) => t.id === todo.id
+                    );
+                    const canMoveUp = eventTodoIndex > 0;
+                    const canMoveDown =
+                      eventTodoIndex !== -1 &&
+                      eventTodoIndex < card.occurrence.todos.length - 1;
+                    const isReorderDrop =
+                      dropTarget?.type === 'todoReorder' &&
+                      dropTarget.targetTodoId === todo.id;
+
                     return (
                       <div
                         key={card.itemId}
                         data-todo-card="true"
                         draggable
                         onDragStart={(e) => {
-                          setDraggingTodoId(card.todo!.id);
-                          e.dataTransfer.setData('text/plain', card.todo!.id);
+                          setDraggingTodoId(todo.id);
+                          e.dataTransfer.setData('text/plain', todo.id);
                           e.dataTransfer.effectAllowed = 'move';
+                        }}
+                        onDragOver={(e) => {
+                          if (!draggingTodoId || draggingTodoId === todo.id) return;
+                          const draggedTodo = allTodos.find((t) => t.id === draggingTodoId);
+                          if (
+                            draggedTodo &&
+                            draggedTodo.event_id === card.occurrence.event.id
+                          ) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDropTarget({
+                              type: 'todoReorder',
+                              targetTodoId: todo.id,
+                              eventId: card.occurrence.event.id,
+                            });
+                          }
+                        }}
+                        onDrop={async (e) => {
+                          if (!draggingTodoId || draggingTodoId === todo.id) return;
+                          const draggedTodo = allTodos.find((t) => t.id === draggingTodoId);
+                          if (
+                            draggedTodo &&
+                            draggedTodo.event_id === card.occurrence.event.id
+                          ) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const ids = card.occurrence.todos.map((t) => t.id);
+                            const fromIdx = ids.indexOf(draggingTodoId);
+                            const toIdx = ids.indexOf(todo.id);
+                            setDraggingTodoId(null);
+                            setDropTarget(null);
+                            if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+                              const next = [...ids];
+                              const [moved] = next.splice(fromIdx, 1);
+                              next.splice(toIdx, 0, moved);
+                              await onReorderEventTodos(next);
+                            }
+                          }
                         }}
                         onDragEnd={() => {
                           setDraggingTodoId(null);
@@ -1410,10 +1660,12 @@ export const DayView: React.FC<DayViewProps> = ({
                         }}
                         style={{
                           backgroundColor: theme.lightBg,
-                          borderColor: theme.lightBorder,
+                          borderColor: isReorderDrop ? '#2563EB' : theme.lightBorder,
                           color: theme.lightText,
                         }}
                         className={`relative z-20 cursor-grab rounded-xl border px-3 py-2 transition-opacity active:cursor-grabbing ${
+                          isReorderDrop ? 'ring-2 ring-blue-500' : ''
+                        } ${
                           isBeingDragged
                             ? 'opacity-45'
                             : isDimmed
@@ -1426,40 +1678,103 @@ export const DayView: React.FC<DayViewProps> = ({
                             <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-35" />
                             <button
                               type="button"
-                              onClick={() => onToggleTodo(card.todo!.id, selectedDate)}
-                              className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                              onClick={() => onToggleTodo(todo.id, selectedDate)}
+                              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                done
+                                  ? 'border-blue-600 bg-blue-600 text-white'
+                                  : 'border-current/40 bg-white/80'
+                              }`}
+                              aria-label="Abhaken"
                             >
-                              <span
-                                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                                  done
-                                    ? 'border-blue-600 bg-blue-600 text-white'
-                                    : 'border-current/40 bg-white/80'
-                                }`}
-                              >
-                                {done && <Check className="h-3 w-3" />}
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <div
+                              {done && <Check className="h-3 w-3" />}
+                            </button>
+
+                            {/* Clicking card body expands/collapses subtasks */}
+                            <button
+                              type="button"
+                              onClick={() => toggleTodoExpand(todo.id)}
+                              className="min-w-0 flex-1 text-left"
+                              title="Klicken zum Auf- oder Zuklappen der Unteraufgaben"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span
                                   className={`text-xs font-medium leading-snug ${
                                     done ? 'line-through opacity-55' : ''
                                   }`}
                                 >
-                                  {card.todo.title}
-                                </div>
-                                <div className="mt-0.5 truncate text-[10px] opacity-75">
-                                  {card.occurrence.title}
-                                  {card.subEventTitle ? ` · ${card.subEventTitle}` : ''}
-                                </div>
+                                  {todo.title}
+                                </span>
+                                {isExpanded ? (
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-45" />
+                                )}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] opacity-80">
+                                <span className="truncate">{card.occurrence.title}</span>
+                                {card.subEventTitle && (
+                                  <span className="truncate">· {card.subEventTitle}</span>
+                                )}
+                                {prioMeta.shortLabel && (
+                                  <span className="font-semibold">
+                                    · Prio: {prioMeta.shortLabel}
+                                  </span>
+                                )}
+                                {subtasks.length > 0 && (
+                                  <span className="font-mono-tabular inline-flex items-center gap-0.5 font-semibold">
+                                    · <ListChecks className="inline h-3 w-3" /> {doneSubCount} von{' '}
+                                    {subtasks.length} abgeschlossen
+                                  </span>
+                                )}
                               </div>
                             </button>
                           </div>
+
                           <div className="flex shrink-0 items-center gap-0.5">
+                            {/* Quick priority cycler */}
+                            <button
+                              type="button"
+                              onClick={() => void cycleTodoPriority(todo)}
+                              className="rounded px-1.5 py-0.5 text-[10px] font-semibold opacity-75 hover:bg-black/10 hover:opacity-100"
+                              title="Priorität wechseln (Normal → Niedrig → Mittel → Hoch)"
+                            >
+                              {prioMeta.shortLabel || 'Prio'}
+                            </button>
+
+                            {/* Reorder within event */}
+                            {card.occurrence.todos.length > 1 && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={!canMoveUp}
+                                  onClick={() =>
+                                    void moveTodoWithinEvent(card.occurrence, todo.id, -1)
+                                  }
+                                  className="rounded p-1 opacity-65 hover:bg-black/10 hover:opacity-100 disabled:opacity-20"
+                                  title="Nach oben verschieben"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canMoveDown}
+                                  onClick={() =>
+                                    void moveTodoWithinEvent(card.occurrence, todo.id, 1)
+                                  }
+                                  className="rounded p-1 opacity-65 hover:bg-black/10 hover:opacity-100 disabled:opacity-20"
+                                  title="Nach unten verschieben"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                              </>
+                            )}
+
                             <button
                               type="button"
                               data-day-popover-trigger="true"
                               onClick={() =>
                                 setAssignPopoverTodoId((prev) =>
-                                  prev === card.todo!.id ? null : card.todo!.id
+                                  prev === todo.id ? null : todo.id
                                 )
                               }
                               className="rounded p-1 opacity-65 hover:bg-black/10 hover:opacity-100"
@@ -1470,16 +1785,25 @@ export const DayView: React.FC<DayViewProps> = ({
                             </button>
                             <button
                               type="button"
+                              onClick={() => setDeleteTargetTodo({todo, isDone: done})}
+                              className="rounded p-1 opacity-65 hover:bg-red-500/15 hover:text-red-700 hover:opacity-100"
+                              title="Durchstreichen oder löschen"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => toggleCollapseItem(card.itemId)}
                               className="rounded p-1 opacity-60 hover:bg-black/10 hover:opacity-100"
-                              title="Einklappen"
+                              title="Ausblenden (Reiter)"
                             >
                               <X className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </div>
 
-                        {renderAssignPopover(card.todo)}
+                        {renderSubtasksSection(todo, isRecurringContext)}
+                        {renderAssignPopover(todo)}
                       </div>
                     );
                   }
@@ -1655,13 +1979,22 @@ export const DayView: React.FC<DayViewProps> = ({
                   </form>
 
                   <div className="max-h-[50vh] space-y-2 overflow-y-auto">
-                    {mobileOverlayOcc.todos.map((todo) => {
+                    {mobileOverlayOcc.todos.map((todo, tIdx) => {
                       const done = isTodoCompletedOnDate(
                         completions,
                         todo.id,
                         selectedDate
                       );
                       const sub = todo.sub_event_id ? subMap.get(todo.sub_event_id) : null;
+                      const subtasks = todo.subtasks || [];
+                      const isRecurringContext = Boolean(
+                        mobileOverlayOcc.isRecurring && !todo.due_date
+                      );
+                      const doneSub = subtasks.filter((st) =>
+                        isSubtaskCompletedOnDate(st, selectedDate, isRecurringContext)
+                      ).length;
+                      const prio = getPriorityMeta(todo.priority);
+
                       return (
                         <div
                           key={todo.id}
@@ -1672,22 +2005,25 @@ export const DayView: React.FC<DayViewProps> = ({
                           }}
                           className="rounded-xl border px-3 py-2.5"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => onToggleTodo(todo.id, selectedDate)}
-                              className="flex min-h-[36px] min-w-0 flex-1 items-center gap-3 text-left"
-                            >
-                              <span
-                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border ${
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => onToggleTodo(todo.id, selectedDate)}
+                                className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border ${
                                   done
                                     ? 'border-blue-600 bg-blue-600 text-white'
                                     : 'border-current/40 bg-white'
                                 }`}
+                                aria-label="Abhaken"
                               >
                                 {done && <Check className="h-3.5 w-3.5" />}
-                              </span>
-                              <div className="min-w-0 flex-1">
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleTodoExpand(todo.id)}
+                                className="min-w-0 flex-1 text-left"
+                              >
                                 <div
                                   className={`text-sm font-medium ${
                                     done ? 'line-through opacity-55' : ''
@@ -1695,28 +2031,74 @@ export const DayView: React.FC<DayViewProps> = ({
                                 >
                                   {todo.title}
                                 </div>
-                                {sub && (
-                                  <div className="text-xs opacity-75">
-                                    Unterbereich: {sub.title}
-                                  </div>
-                                )}
-                              </div>
-                            </button>
-                            <button
-                              type="button"
-                              data-day-popover-trigger="true"
-                              onClick={() =>
-                                setAssignPopoverTodoId((prev) =>
-                                  prev === todo.id ? null : todo.id
-                                )
-                              }
-                              className="shrink-0 rounded-lg p-1.5 opacity-70 hover:bg-black/10 hover:opacity-100"
-                              title="Termin oder Untertermin zuweisen"
-                              aria-label="Zuweisen"
-                            >
-                              <ArrowRightLeft className="h-4 w-4" />
-                            </button>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] opacity-75">
+                                  {sub && <span>Unterbereich: {sub.title}</span>}
+                                  {prio.shortLabel && <span>· Prio: {prio.shortLabel}</span>}
+                                  {subtasks.length > 0 && (
+                                    <span className="font-mono-tabular font-semibold">
+                                      · {doneSub} von {subtasks.length} abgeschlossen
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => void cycleTodoPriority(todo)}
+                                className="rounded px-1.5 py-1 text-[10px] font-semibold opacity-75 hover:bg-black/10"
+                              >
+                                {prio.shortLabel || 'Prio'}
+                              </button>
+                              {mobileOverlayOcc.todos.length > 1 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={tIdx === 0}
+                                    onClick={() =>
+                                      void moveTodoWithinEvent(mobileOverlayOcc, todo.id, -1)
+                                    }
+                                    className="rounded p-1 opacity-70 disabled:opacity-20"
+                                  >
+                                    <ArrowUp className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={tIdx === mobileOverlayOcc.todos.length - 1}
+                                    onClick={() =>
+                                      void moveTodoWithinEvent(mobileOverlayOcc, todo.id, 1)
+                                    }
+                                    className="rounded p-1 opacity-70 disabled:opacity-20"
+                                  >
+                                    <ArrowDown className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                data-day-popover-trigger="true"
+                                onClick={() =>
+                                  setAssignPopoverTodoId((prev) =>
+                                    prev === todo.id ? null : todo.id
+                                  )
+                                }
+                                className="shrink-0 rounded-lg p-1.5 opacity-70 hover:bg-black/10 hover:opacity-100"
+                                title="Termin oder Untertermin zuweisen"
+                                aria-label="Zuweisen"
+                              >
+                                <ArrowRightLeft className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTargetTodo({todo, isDone: done})}
+                                className="shrink-0 rounded-lg p-1.5 opacity-70 hover:bg-red-500/15 hover:text-red-700"
+                                title="Durchstreichen oder löschen"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
                           </div>
+                          {renderSubtasksSection(todo, isRecurringContext)}
                           {renderAssignPopover(todo)}
                         </div>
                       );
@@ -1764,6 +2146,26 @@ export const DayView: React.FC<DayViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Delete Choice Modal */}
+      <DeleteChoiceModal
+        isOpen={deleteTargetTodo !== null}
+        itemTitle={deleteTargetTodo?.todo.title || ''}
+        isAlreadyDone={deleteTargetTodo?.isDone}
+        onCancel={() => setDeleteTargetTodo(null)}
+        onStrikeThrough={async () => {
+          if (deleteTargetTodo) {
+            await onSetTodoCompleted(deleteTargetTodo.todo.id, selectedDate, true);
+          }
+          setDeleteTargetTodo(null);
+        }}
+        onDeletePermanent={async () => {
+          if (deleteTargetTodo) {
+            await onDeleteTodo(deleteTargetTodo.todo.id);
+          }
+          setDeleteTargetTodo(null);
+        }}
+      />
     </div>
   );
 };

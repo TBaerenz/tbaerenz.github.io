@@ -8,6 +8,8 @@ import type {
   SubEvent,
   TodoCompletion,
   TodoItem,
+  TodoPriority,
+  TodoSubtask,
 } from '../types/planner';
 import {
   addDays,
@@ -115,7 +117,11 @@ export function assignOverlapLayout(occurrences: EventOccurrence[]): EventOccurr
   const result: EventOccurrence[] = [];
 
   for (const [, dayItems] of byDay) {
-    dayItems.sort((a, b) => a.startMinutes - b.startMinutes || a.endMinutes - b.endMinutes);
+    dayItems.sort(
+      (a, b) =>
+        a.startMinutes - b.startMinutes ||
+        b.endMinutes - b.startMinutes - (a.endMinutes - a.startMinutes)
+    );
 
     // Group into connected overlapping clusters
     let cluster: EventOccurrence[] = [];
@@ -123,23 +129,86 @@ export function assignOverlapLayout(occurrences: EventOccurrence[]): EventOccurr
 
     const flushCluster = () => {
       if (cluster.length === 0) return;
-      // Assign greedy columns inside cluster
-      const colEnds: number[] = [];
-      for (const item of cluster) {
-        let placedCol = colEnds.findIndex((endMin) => endMin <= item.startMinutes);
-        if (placedCol === -1) {
-          placedCol = colEnds.length;
-          colEnds.push(item.endMinutes);
-        } else {
-          colEnds[placedCol] = item.endMinutes;
+
+      const longItems = cluster.filter((it) => it.endMinutes - it.startMinutes > 30);
+      const shortItems = cluster.filter((it) => it.endMinutes - it.startMinutes <= 30);
+
+      // Special rule: when short (15-30 min) events overlap with a long event,
+      // the long event keeps 100% width in the background and short events overlay cleanly on the right!
+      if (longItems.length > 0 && shortItems.length > 0) {
+        const longColEnds: number[] = [];
+        for (const item of longItems) {
+          let placedCol = longColEnds.findIndex((endMin) => endMin <= item.startMinutes);
+          if (placedCol === -1) {
+            placedCol = longColEnds.length;
+            longColEnds.push(item.endMinutes);
+          } else {
+            longColEnds[placedCol] = item.endMinutes;
+          }
+          item.overlapIndex = placedCol;
         }
-        item.overlapIndex = placedCol;
+        const totalLongCols = Math.max(1, longColEnds.length);
+        for (const item of longItems) {
+          item.overlapCount = totalLongCols;
+          if (totalLongCols === 1) {
+            item.layoutLeftPct = 0;
+            item.layoutWidthPct = 100;
+            item.layoutZOffset = 0;
+          } else {
+            item.layoutWidthPct = 70;
+            item.layoutLeftPct = item.overlapIndex * (30 / (totalLongCols - 1));
+            item.layoutZOffset = item.overlapIndex;
+          }
+          result.push(item);
+        }
+
+        const shortColEnds: number[] = [];
+        for (const item of shortItems) {
+          let placedCol = shortColEnds.findIndex((endMin) => endMin <= item.startMinutes);
+          if (placedCol === -1) {
+            placedCol = shortColEnds.length;
+            shortColEnds.push(item.endMinutes);
+          } else {
+            shortColEnds[placedCol] = item.endMinutes;
+          }
+          item.overlapIndex = placedCol;
+        }
+        const totalShortCols = Math.max(1, shortColEnds.length);
+        for (const item of shortItems) {
+          item.overlapCount = totalLongCols + totalShortCols;
+          if (totalShortCols === 1) {
+            item.layoutLeftPct = 28;
+            item.layoutWidthPct = 72;
+          } else {
+            item.layoutWidthPct = 52;
+            item.layoutLeftPct = 28 + item.overlapIndex * (20 / (totalShortCols - 1));
+          }
+          item.layoutZOffset = totalLongCols + 2 + item.overlapIndex;
+          result.push(item);
+        }
+      } else {
+        const colEnds: number[] = [];
+        for (const item of cluster) {
+          let placedCol = colEnds.findIndex((endMin) => endMin <= item.startMinutes);
+          if (placedCol === -1) {
+            placedCol = colEnds.length;
+            colEnds.push(item.endMinutes);
+          } else {
+            colEnds[placedCol] = item.endMinutes;
+          }
+          item.overlapIndex = placedCol;
+        }
+        const totalCols = Math.max(1, colEnds.length);
+        for (const item of cluster) {
+          item.overlapCount = totalCols;
+          item.layoutWidthPct = totalCols > 1 ? 70 : 100;
+          item.layoutLeftPct =
+            totalCols > 1 ? item.overlapIndex * (30 / (totalCols - 1)) : 0;
+          item.layoutZOffset = item.overlapIndex;
+          result.push(item);
+        }
       }
-      const totalCols = Math.max(1, colEnds.length);
-      for (const item of cluster) {
-        item.overlapCount = totalCols;
-        result.push(item);
-      }
+
       cluster = [];
       clusterEnd = -1;
     };
@@ -301,6 +370,9 @@ export function expandEventsForDates(
         attachments: attachmentsByEvent.get(ev.id) || [],
         overlapIndex: 0,
         overlapCount: 1,
+        layoutLeftPct: 0,
+        layoutWidthPct: 100,
+        layoutZOffset: 0,
       });
     }
   }
@@ -315,7 +387,7 @@ export function getLooseTodosForDate(todos: TodoItem[], dateStr: string): TodoIt
       if (!t.due_date) return false;
       return matchesRecurrence(t.due_date, dateStr, t.recurrence_rule);
     })
-    .sort((a, b) => a.sort_order - b.sort_order);
+    .sort((a, b) => (b.priority || 0) - (a.priority || 0) || a.sort_order - b.sort_order);
 }
 
 export function isTodoCompletedOnDate(
@@ -324,4 +396,48 @@ export function isTodoCompletedOnDate(
   dateStr: string
 ): boolean {
   return completions.some((c) => c.todo_id === todoId && c.completed_date === dateStr);
+}
+
+export function isSubtaskCompletedOnDate(
+  subtask: TodoSubtask,
+  dateStr: string,
+  isRecurringContext: boolean
+): boolean {
+  if (isRecurringContext) {
+    return Boolean(subtask.completed_dates?.includes(dateStr));
+  }
+  return Boolean(subtask.completed || subtask.completed_dates?.includes(dateStr));
+}
+
+export function getPriorityMeta(priority: TodoPriority | number | undefined): {
+  label: string;
+  shortLabel: string;
+  className: string;
+} {
+  switch (priority) {
+    case 3:
+      return {
+        label: 'Hoch',
+        shortLabel: 'Hoch',
+        className: 'text-red-700 bg-red-50 border-red-200',
+      };
+    case 2:
+      return {
+        label: 'Mittel',
+        shortLabel: 'Mittel',
+        className: 'text-amber-700 bg-amber-50 border-amber-200',
+      };
+    case 1:
+      return {
+        label: 'Niedrig',
+        shortLabel: 'Niedrig',
+        className: 'text-sky-700 bg-sky-50 border-sky-200',
+      };
+    default:
+      return {
+        label: 'Normal',
+        shortLabel: '',
+        className: 'text-slate-500 bg-slate-50 border-slate-200',
+      };
+  }
 }

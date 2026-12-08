@@ -9,6 +9,7 @@ import {
   ListTodo,
   Plus,
   Repeat,
+  RotateCw,
   Settings2,
   X,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import type {
   EventOccurrence,
   TodoCompletion,
   TodoItem,
+  ViewMode,
 } from '../types/planner';
 import {computeEventTheme} from '../utils/color';
 import {
@@ -43,6 +45,8 @@ interface WeekViewProps {
   allTodos: TodoItem[];
   completions: TodoCompletion[];
   onOpenDay: (dateStr: string, focusOccurrenceKey?: string) => void;
+  onSwitchView?: (view: ViewMode) => void;
+  onCreateNewEvent?: () => void;
   onCreateEventAt: (dateStr: string, startTime: string, endTime: string) => void;
   onEditEvent: (occ: EventOccurrence, openRecurrence?: boolean) => void;
   onMoveOrResize: (
@@ -106,7 +110,7 @@ type DragInteraction =
     }
   | {
       mode: 'zoom';
-      startClientY: number;
+      startLogicalY: number;
       startHourHeight: number;
       anchorHour: number;
       pointerOffsetInScroller: number;
@@ -122,6 +126,8 @@ export const WeekView: React.FC<WeekViewProps> = ({
   allTodos,
   completions,
   onOpenDay,
+  onSwitchView,
+  onCreateNewEvent,
   onCreateEventAt,
   onEditEvent,
   onMoveOrResize,
@@ -150,6 +156,45 @@ export const WeekView: React.FC<WeekViewProps> = ({
     }
     return HOUR_HEIGHT_WEEK;
   });
+
+  // Track viewport size for mobile auto-landscape fallback
+  const [viewport, setViewport] = useState<{width: number; height: number}>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    height: typeof window !== 'undefined' ? window.innerHeight : 768,
+  }));
+  const [manualPortraitOverride, setManualPortraitOverride] = useState(false);
+
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({width: window.innerWidth, height: window.innerHeight});
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+
+    // Attempt native orientation lock to landscape for installed PWA / supported browsers
+    const orientation = (screen as Screen & {
+      orientation?: {lock?: (mode: string) => Promise<void>; unlock?: () => void};
+    }).orientation;
+    const isMobileSize = window.innerWidth < 900 || window.innerHeight < 900;
+    if (isMobileSize && orientation?.lock) {
+      orientation.lock('landscape').catch(() => {
+        // Fallback CSS rotation handles portrait viewports automatically
+      });
+    }
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+      try {
+        orientation?.unlock?.();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
+  const isNarrowPortrait = viewport.width < 640 && viewport.height > viewport.width;
+  const isCssRotated = isNarrowPortrait && !manualPortraitOverride;
 
   useEffect(() => {
     try {
@@ -183,15 +228,25 @@ export const WeekView: React.FC<WeekViewProps> = ({
   const [looseInput, setLooseInput] = useState('');
   const [drag, setDrag] = useState<DragInteraction | null>(null);
   const [pointerActive, setPointerActive] = useState(false);
+
   const pendingCreateRef = useRef<{
     dayIndex: number;
     dateStr: string;
     startClientX: number;
     startClientY: number;
     startMinutes: number;
+    pointerType: string;
     timerId: number;
     activated: boolean;
   } | null>(null);
+
+  const pendingTouchEventTapRef = useRef<{
+    occ: EventOccurrence;
+    startClientX: number;
+    startClientY: number;
+    moved: boolean;
+  } | null>(null);
+
   const initialScrollDoneRef = useRef(false);
 
   useEffect(() => {
@@ -250,42 +305,73 @@ export const WeekView: React.FC<WeekViewProps> = ({
     return map;
   }, [occurrences, weekDates]);
 
-  const yToMinutes = (clientY: number): number => {
+  const getLogicalCoords = (clientX: number, clientY: number) => {
     const grid = gridBodyRef.current;
-    if (!grid) return 0;
+    if (!grid) return {relX: 0, relY: 0, logicalWidth: 1};
     const rect = grid.getBoundingClientRect();
-    const relY = clientY - rect.top;
+    if (isCssRotated) {
+      return {
+        relX: clientY - rect.top,
+        relY: rect.right - clientX,
+        logicalWidth: rect.height,
+      };
+    }
+    return {
+      relX: clientX - rect.left,
+      relY: clientY - rect.top,
+      logicalWidth: rect.width,
+    };
+  };
+
+  const getLogicalPointerY = (clientX: number, clientY: number) =>
+    isCssRotated ? -clientX : clientY;
+
+  const yToMinutes = (clientX: number, clientY: number): number => {
+    const {relY} = getLogicalCoords(clientX, clientY);
     const mins = (relY / hourHeight) * 60;
     return clampMinutes(snapMinutes(mins), 0, MINUTES_IN_DAY);
   };
 
-  const xToDayIndex = (clientX: number): number => {
-    const grid = gridBodyRef.current;
-    if (!grid) return 0;
-    const rect = grid.getBoundingClientRect();
-    const timeColWidth = 56;
-    const colsWidth = Math.max(1, rect.width - timeColWidth);
-    const relX = clientX - rect.left - timeColWidth;
+  const xToDayIndex = (clientX: number, clientY: number): number => {
+    const {relX, logicalWidth} = getLogicalCoords(clientX, clientY);
+    const timeColWidth = 52;
+    const colsWidth = Math.max(1, logicalWidth - timeColWidth);
+    const offsetX = relX - timeColWidth;
     const colCount = displayedDates.length;
-    return Math.min(colCount - 1, Math.max(0, Math.floor((relX / colsWidth) * colCount)));
+    return Math.min(colCount - 1, Math.max(0, Math.floor((offsetX / colsWidth) * colCount)));
   };
 
   useEffect(() => {
     if (!drag && !pointerActive) return;
 
     const handlePointerMove = (e: PointerEvent) => {
+      if (pendingTouchEventTapRef.current) {
+        const dx = Math.abs(e.clientX - pendingTouchEventTapRef.current.startClientX);
+        const dy = Math.abs(e.clientY - pendingTouchEventTapRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          pendingTouchEventTapRef.current.moved = true;
+        }
+      }
+
       if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
         const dx = Math.abs(e.clientX - pendingCreateRef.current.startClientX);
         const dy = Math.abs(e.clientY - pendingCreateRef.current.startClientY);
-        if (dx > 6 || dy > 6) {
+        if (dx > 8 || dy > 8) {
           window.clearTimeout(pendingCreateRef.current.timerId);
+          if (pendingCreateRef.current.pointerType === 'touch') {
+            // On touch: movement means scrolling — NEVER start create drag!
+            pendingCreateRef.current = null;
+            setPointerActive(false);
+            return;
+          }
+          // Desktop mouse drag immediately creates
           pendingCreateRef.current.activated = true;
           const p = pendingCreateRef.current;
           setDrag({
             mode: 'create',
             dayIndex: p.dayIndex,
             startMinutes: p.startMinutes,
-            currentMinutes: yToMinutes(e.clientY),
+            currentMinutes: yToMinutes(e.clientX, e.clientY),
           });
         }
         return;
@@ -294,8 +380,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
       if (!drag) return;
 
       if (drag.mode === 'zoom') {
-        const dy = e.clientY - drag.startClientY;
-        const nextHeight = Math.max(28, Math.min(140, Math.round(drag.startHourHeight + dy * 0.45)));
+        const dy = getLogicalPointerY(e.clientX, e.clientY) - drag.startLogicalY;
+        const nextHeight = Math.max(
+          28,
+          Math.min(140, Math.round(drag.startHourHeight + dy * 0.45))
+        );
         setHourHeight(nextHeight);
         const scroller = scrollContainerRef.current;
         if (scroller) {
@@ -308,7 +397,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
       }
 
       if (drag.mode === 'create') {
-        const cur = yToMinutes(e.clientY);
+        const cur = yToMinutes(e.clientX, e.clientY);
         setDrag((prev) =>
           prev && prev.mode === 'create' ? {...prev, currentMinutes: cur} : prev
         );
@@ -316,8 +405,8 @@ export const WeekView: React.FC<WeekViewProps> = ({
         const dx = Math.abs(e.clientX - drag.startClientX);
         const dy = Math.abs(e.clientY - drag.startClientY);
         const moved = drag.hasMoved || dx > 5 || dy > 5;
-        const nextDay = xToDayIndex(e.clientX);
-        const pointerMins = yToMinutes(e.clientY);
+        const nextDay = xToDayIndex(e.clientX, e.clientY);
+        const pointerMins = yToMinutes(e.clientX, e.clientY);
         const nextStart = clampMinutes(
           snapMinutes(pointerMins - drag.offsetMinutes),
           0,
@@ -334,7 +423,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
             : prev
         );
       } else if (drag.mode === 'resize') {
-        const pointerMins = yToMinutes(e.clientY);
+        const pointerMins = yToMinutes(e.clientX, e.clientY);
         const nextEnd = clampMinutes(
           Math.max(drag.occ.startMinutes + 15, pointerMins),
           drag.occ.startMinutes + 15,
@@ -348,7 +437,27 @@ export const WeekView: React.FC<WeekViewProps> = ({
       }
     };
 
+    const handlePointerCancel = () => {
+      if (pendingCreateRef.current) {
+        window.clearTimeout(pendingCreateRef.current.timerId);
+        pendingCreateRef.current = null;
+      }
+      pendingTouchEventTapRef.current = null;
+      setPointerActive(false);
+      setDrag(null);
+    };
+
     const handlePointerUp = () => {
+      if (pendingTouchEventTapRef.current) {
+        const tap = pendingTouchEventTapRef.current;
+        pendingTouchEventTapRef.current = null;
+        setPointerActive(false);
+        if (!tap.moved) {
+          onOpenDay(tap.occ.displayDate, tap.occ.occurrenceKey);
+        }
+        return;
+      }
+
       if (pendingCreateRef.current) {
         const {activated, dateStr, timerId} = pendingCreateRef.current;
         window.clearTimeout(timerId);
@@ -360,7 +469,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
         }
       }
 
-      if (!drag) return;
+      if (!drag) {
+        setPointerActive(false);
+        return;
+      }
 
       if (drag.mode === 'zoom') {
         setDrag(null);
@@ -418,22 +530,66 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
     };
   });
 
   const hours = Array.from({length: 24}, (_, i) => i);
   const gridColsStyle = {
-    gridTemplateColumns: `56px repeat(${displayedDates.length}, minmax(0, 1fr))`,
+    gridTemplateColumns: `52px repeat(${displayedDates.length}, minmax(0, 1fr))`,
   };
 
   return (
-    <div className="flex h-full flex-col bg-white">
-      {/* Sub-toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-2.5 lg:px-6">
-        <div className="flex items-center gap-2">
+    <div
+      className="flex h-full flex-col bg-white"
+      style={
+        isCssRotated
+          ? {
+              position: 'fixed',
+              top: 0,
+              left: '100vw',
+              width: '100dvh',
+              height: '100vw',
+              transformOrigin: 'top left',
+              transform: 'rotate(90deg)',
+              zIndex: 40,
+            }
+          : undefined
+      }
+    >
+      {/* Sub-toolbar (compact in rotated mobile mode + navigation access) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 lg:px-6">
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          {isCssRotated && onSwitchView && (
+            <div className="mr-1 flex items-center gap-1 border-r border-slate-200 pr-2">
+              <button
+                type="button"
+                onClick={() => onSwitchView('day')}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700"
+              >
+                Tag
+              </button>
+              <button
+                type="button"
+                onClick={() => onSwitchView('list')}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700"
+              >
+                To-Dos
+              </button>
+              <button
+                type="button"
+                onClick={() => onSwitchView('lists')}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700"
+              >
+                Listen
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => onSelectDate(addDays(selectedDate, -7))}
@@ -445,7 +601,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
           <button
             type="button"
             onClick={() => onSelectDate(todayStr)}
-            className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             Heute
           </button>
@@ -457,34 +613,58 @@ export const WeekView: React.FC<WeekViewProps> = ({
           >
             <ChevronRight className="h-4 w-4" />
           </button>
-          <h2 className="ml-2 font-mono-tabular text-sm font-semibold text-slate-900">
+          <h2 className="ml-1 font-mono-tabular text-xs font-semibold text-slate-900 sm:ml-2 sm:text-sm">
             {formatWeekRangeLabel(displayedDates)}
           </h2>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           {/* 5-Day vs 7-Day Toggle */}
           <div className="flex items-center rounded-lg bg-slate-100 p-0.5">
             {(
               [
-                {count: 5 as const, label: '5 Tage'},
-                {count: 7 as const, label: '7 Tage'},
+                {count: 5 as const, label: '5T'},
+                {count: 7 as const, label: '7T'},
               ] as const
             ).map((opt) => (
               <button
                 key={opt.count}
                 type="button"
                 onClick={() => setWeekDaysCount(opt.count)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
                   weekDaysCount === opt.count
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {opt.label}
+                <span className="sm:hidden">{opt.label}</span>
+                <span className="hidden sm:inline">{opt.count} Tage</span>
               </button>
             ))}
           </div>
+
+          {isNarrowPortrait && (
+            <button
+              type="button"
+              onClick={() => setManualPortraitOverride((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              title="Ausrichtung umschalten"
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              <span>{isCssRotated ? 'Hoch' : 'Quer'}</span>
+            </button>
+          )}
+
+          {isCssRotated && onCreateNewEvent && (
+            <button
+              type="button"
+              onClick={onCreateNewEvent}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-medium text-white"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Termin</span>
+            </button>
+          )}
 
           <p className="hidden text-xs text-slate-500 xl:block">
             Zeitleiste links ziehen zum Zoomen · + an Terminen für schnelles To-Do
@@ -498,7 +678,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         style={gridColsStyle}
       >
         <div
-          className="flex items-center justify-center border-r border-slate-200 py-2 text-[11px] font-medium text-slate-400"
+          className="flex items-center justify-center border-r border-slate-200 py-1.5 text-[11px] font-medium text-slate-400"
           title="Links auf der Zeitleiste ziehen, um Stundenhöhe zu ändern"
         >
           Zeit
@@ -522,25 +702,25 @@ export const WeekView: React.FC<WeekViewProps> = ({
                 }
                 onOpenDay(dateStr);
               }}
-              className="relative flex cursor-pointer items-center justify-between gap-1 border-r border-slate-200/80 px-2 py-2 transition-colors hover:bg-slate-100/70 last:border-r-0"
+              className="relative flex cursor-pointer items-center justify-between gap-1 border-r border-slate-200/80 px-1.5 py-1.5 transition-colors hover:bg-slate-100/70 last:border-r-0 sm:px-2 sm:py-2"
             >
               <button
                 type="button"
                 onClick={() => onOpenDay(dateStr)}
-                className="flex min-w-0 items-baseline gap-1.5 rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-slate-200/60"
+                className="flex min-w-0 items-baseline gap-1 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-slate-200/60"
                 title="Tagesansicht öffnen"
               >
                 <span
-                  className={`text-xs font-medium ${
+                  className={`text-[11px] font-medium sm:text-xs ${
                     isToday ? 'text-blue-600' : 'text-slate-500'
                   }`}
                 >
                   {formatWeekdayShort(dateStr)}
                 </span>
                 <span
-                  className={`font-mono-tabular text-sm font-semibold ${
+                  className={`font-mono-tabular text-xs font-semibold sm:text-sm ${
                     isToday
-                      ? 'inline-flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-white'
+                      ? 'inline-flex h-5 w-5 items-center justify-center rounded-full bg-blue-600 text-white sm:h-6 sm:w-6'
                       : 'text-slate-900'
                   }`}
                 >
@@ -559,7 +739,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   setPopout(null);
                   setQuickAdd(null);
                 }}
-                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[10px] font-medium transition-colors sm:px-1.5 sm:py-1 sm:text-[11px] ${
                   looseForDay.length > 0
                     ? openCount > 0
                       ? 'bg-slate-200/75 text-slate-800 hover:bg-slate-300/70'
@@ -568,7 +748,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                 }`}
                 title="Lose Tages-To-Dos"
               >
-                <ListTodo className="h-3.5 w-3.5" />
+                <ListTodo className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
                 {looseForDay.length > 0 && (
                   <span className="font-mono-tabular">{openCount}</span>
                 )}
@@ -727,10 +907,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
         })}
       </div>
 
-      {/* Scrollable 24h Time Grid */}
+      {/* Scrollable 24h Time Grid (touch-pan-y prevents accidental drag/scroll fights) */}
       <div
         ref={scrollContainerRef}
-        className="relative flex-1 overflow-y-auto overflow-x-hidden"
+        className="relative flex-1 overflow-y-auto overflow-x-hidden touch-pan-y"
       >
         <div
           ref={gridBodyRef}
@@ -745,19 +925,21 @@ export const WeekView: React.FC<WeekViewProps> = ({
               const scroller = scrollContainerRef.current;
               const grid = gridBodyRef.current;
               if (!scroller || !grid) return;
-              const gridRect = grid.getBoundingClientRect();
+              const {relY} = getLogicalCoords(e.clientX, e.clientY);
               const scrollerRect = scroller.getBoundingClientRect();
-              const anchorHour = Math.max(0, (e.clientY - gridRect.top) / hourHeight);
-              const pointerOffsetInScroller = e.clientY - scrollerRect.top;
+              const anchorHour = Math.max(0, relY / hourHeight);
+              const pointerOffsetInScroller = isCssRotated
+                ? scrollerRect.right - e.clientX
+                : e.clientY - scrollerRect.top;
               setDrag({
                 mode: 'zoom',
-                startClientY: e.clientY,
+                startLogicalY: getLogicalPointerY(e.clientX, e.clientY),
                 startHourHeight: hourHeight,
                 anchorHour,
                 pointerOffsetInScroller,
               });
             }}
-            className="relative cursor-ns-resize border-r border-slate-200 bg-slate-50/60 select-none hover:bg-slate-100/70"
+            className="relative cursor-ns-resize touch-none border-r border-slate-200 bg-slate-50/60 select-none hover:bg-slate-100/70"
             title="Nach oben oder unten ziehen, um die Zeitskala zu stauchen oder zu strecken"
           >
             {hours.map((h) => (
@@ -766,7 +948,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                 className="relative border-b border-slate-100"
                 style={{height: hourHeight}}
               >
-                <span className="font-mono-tabular absolute -top-2 right-2 bg-white/85 px-0.5 text-[10px] font-medium text-slate-400">
+                <span className="font-mono-tabular absolute -top-2 right-1.5 bg-white/85 px-0.5 text-[10px] font-medium text-slate-400">
                   {String(h).padStart(2, '0')}:00
                 </span>
               </div>
@@ -795,9 +977,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     setAssignPickerTodoId(null);
                     return;
                   }
-                  const startM = yToMinutes(e.clientY);
+                  const startM = yToMinutes(e.clientX, e.clientY);
                   const startClientX = e.clientX;
                   const startClientY = e.clientY;
+                  const pointerType = e.pointerType || 'mouse';
+                  const holdMs = pointerType === 'touch' ? 500 : 350;
+
                   const timerId = window.setTimeout(() => {
                     if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
                       pendingCreateRef.current.activated = true;
@@ -808,13 +993,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         currentMinutes: startM,
                       });
                     }
-                  }, 350);
+                  }, holdMs);
+
                   pendingCreateRef.current = {
                     dayIndex,
                     dateStr,
                     startClientX,
                     startClientY,
                     startMinutes: startM,
+                    pointerType,
                     timerId,
                     activated: false,
                   };
@@ -882,20 +1069,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
                   const topPx = (occ.startMinutes / 60) * hourHeight;
                   const heightPx = Math.max(
-                    16,
+                    18,
                     ((effectiveEndMinutes - occ.startMinutes) / 60) * hourHeight
                   );
 
                   const theme = computeEventTheme(occ.colorHex);
 
-                  // Staggered 70% width when overlapping so underlying event remains visible & clickable
-                  const isOverlapping = occ.overlapCount > 1;
-                  const widthPct = isOverlapping ? 70 : 100;
-                  const stepPct =
-                    occ.overlapCount > 1 ? 30 / (occ.overlapCount - 1) : 0;
-                  const leftPct = occ.overlapIndex * stepPct;
-
-                  // Combine Todos & Attachments for right-edge tab plättchen
                   const tabItems: Array<
                     | {kind: 'todo'; id: string; label: string; todo: TodoItem}
                     | {kind: 'attachment'; id: string; label: string; att: AttachmentItem}
@@ -914,12 +1093,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     })),
                   ];
 
+                  const doneTodoCount = occ.todos.filter((t) =>
+                    isTodoCompletedOnDate(completions, t.id, occ.displayDate)
+                  ).length;
+
                   const activePopoutForThis =
                     popout?.occurrenceKey === occ.occurrenceKey ? popout : null;
                   const activeQuickAddForThis =
                     quickAdd?.occurrenceKey === occ.occurrenceKey ? quickAdd : null;
 
-                  // Flip popout left if on right-most columns
                   const popoutLeftSide = dayIndex >= Math.max(1, displayedDates.length - 2);
 
                   return (
@@ -932,17 +1114,17 @@ export const WeekView: React.FC<WeekViewProps> = ({
                       style={{
                         top: topPx,
                         height: heightPx,
-                        left: `calc(${leftPct}% + 2px)`,
-                        width: `calc(${widthPct}% - 14px)`,
+                        left: `calc(${occ.layoutLeftPct}% + 2px)`,
+                        width: `calc(${occ.layoutWidthPct}% - 12px)`,
                         zIndex:
                           activePopoutForThis || activeQuickAddForThis
                             ? 40
-                            : 10 + occ.overlapIndex,
+                            : 10 + occ.layoutZOffset,
                       }}
                     >
-                      {/* Main Event Card */}
+                      {/* Main Event Card — Title-first compact layout */}
                       <div
-                        className="relative flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-lg border px-2 py-1 shadow-xs transition-shadow hover:shadow-md"
+                        className="relative flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-lg border px-1.5 py-0.5 shadow-xs transition-shadow hover:shadow-md sm:px-2 sm:py-1"
                         style={{
                           backgroundColor: theme.surfaceBg,
                           borderColor: theme.surfaceBorder,
@@ -954,7 +1136,20 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             return;
                           }
                           e.stopPropagation();
-                          const pointerMins = yToMinutes(e.clientY);
+
+                          // On touch: don't intercept scroll; wait for stationary tap on pointerup
+                          if (e.pointerType === 'touch') {
+                            pendingTouchEventTapRef.current = {
+                              occ,
+                              startClientX: e.clientX,
+                              startClientY: e.clientY,
+                              moved: false,
+                            };
+                            setPointerActive(true);
+                            return;
+                          }
+
+                          const pointerMins = yToMinutes(e.clientX, e.clientY);
                           setDrag({
                             mode: 'move',
                             occ,
@@ -969,37 +1164,48 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           });
                         }}
                       >
-                        <div className="flex items-start justify-between gap-1">
-                          <span className="truncate text-xs font-semibold leading-tight">
-                            {occ.title}
-                          </span>
-                          <div className="flex shrink-0 items-center gap-0.5">
-                            {occ.isRecurring && (
-                              <Repeat className="h-3 w-3 opacity-80" />
-                            )}
-                            <button
-                              type="button"
-                              data-no-drag="true"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onEditEvent(occ, true);
-                              }}
-                              className="rounded p-0.5 opacity-0 transition-opacity hover:bg-black/15 group-hover:opacity-100"
-                              title="Termin & Wiederholungen bearbeiten"
-                              aria-label="Termin bearbeiten"
-                            >
-                              <Settings2 className="h-3 w-3" />
-                            </button>
-                          </div>
+                        {/* Title uses 100% full horizontal space */}
+                        <div
+                          className={`w-full text-[11px] font-semibold leading-tight sm:text-xs ${
+                            heightPx >= 44 ? 'line-clamp-2' : 'truncate'
+                          }`}
+                        >
+                          {occ.title}
                         </div>
 
-                        {heightPx >= 38 && (
+                        {/* Secondary meta placed BELOW title so title isn't truncated to 1 letter */}
+                        {heightPx >= 32 && (
                           <div
-                            className="font-mono-tabular mt-0.5 truncate text-[10px]"
+                            className="mt-0.5 flex items-center justify-between gap-1 text-[9px] leading-none sm:text-[10px]"
                             style={{color: theme.surfaceMutedText}}
                           >
-                            {minutesToTimeStr(occ.startMinutes)}–
-                            {minutesToTimeStr(effectiveEndMinutes)}
+                            <div className="flex min-w-0 items-center gap-1 truncate">
+                              <span className="font-mono-tabular">
+                                {minutesToTimeStr(occ.startMinutes)}–
+                                {minutesToTimeStr(effectiveEndMinutes)}
+                              </span>
+                              {occ.todos.length > 0 && (
+                                <span className="font-mono-tabular">
+                                  · {doneTodoCount}/{occ.todos.length}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              {occ.isRecurring && <Repeat className="h-2.5 w-2.5 opacity-80" />}
+                              <button
+                                type="button"
+                                data-no-drag="true"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onEditEvent(occ, true);
+                                }}
+                                className="rounded p-0.5 opacity-70 transition-opacity hover:bg-black/15 sm:opacity-0 sm:group-hover:opacity-100"
+                                title="Termin & Wiederholungen bearbeiten"
+                                aria-label="Termin bearbeiten"
+                              >
+                                <Settings2 className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                              </button>
+                            </div>
                           </div>
                         )}
 
@@ -1029,17 +1235,17 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               hasResized: false,
                             });
                           }}
-                          className="absolute bottom-0 left-0 right-0 h-2 cursor-ns-resize opacity-0 transition-opacity group-hover:opacity-100"
+                          className="absolute bottom-0 left-0 right-0 h-2.5 touch-none cursor-ns-resize opacity-0 transition-opacity group-hover:opacity-100"
                           title="Länge anpassen"
                         >
-                          <div className="mx-auto mt-0.5 h-0.5 w-6 rounded-full bg-current opacity-60" />
+                          <div className="mx-auto mt-1 h-0.5 w-6 rounded-full bg-current opacity-60" />
                         </div>
                       </div>
 
                       {/* Right-Edge Tab Plättchen + "+" Quick-Add Button */}
                       <div
                         data-no-drag="true"
-                        className="absolute -right-3 top-1 z-20 flex flex-col"
+                        className="absolute -right-2.5 top-1 z-20 flex flex-col sm:-right-3"
                       >
                         {tabItems.slice(0, 5).map((item, idx) => {
                           const isActive = activePopoutForThis?.itemId === item.id;
@@ -1072,7 +1278,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 color: isActive ? theme.surfaceText : theme.lightText,
                                 marginTop: idx === 0 ? 0 : -4,
                               }}
-                              className="flex h-5 w-4 items-center justify-center rounded-r-md border text-[9px] font-bold shadow-xs transition-transform hover:translate-x-0.5"
+                              className="flex h-4 w-3.5 items-center justify-center rounded-r-md border text-[9px] font-bold shadow-xs transition-transform hover:translate-x-0.5 sm:h-5 sm:w-4"
                               title={item.label}
                             >
                               {item.kind === 'todo' ? (
@@ -1113,7 +1319,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             color: activeQuickAddForThis ? theme.surfaceText : theme.lightText,
                             marginTop: tabItems.length > 0 ? -3 : 0,
                           }}
-                          className="flex h-5 w-4 items-center justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5"
+                          className="flex h-4 w-3.5 items-center justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5 sm:h-5 sm:w-4"
                           title="Neues To-Do für diesen Termin oder Untertermin"
                           aria-label="To-Do hinzufügen"
                         >

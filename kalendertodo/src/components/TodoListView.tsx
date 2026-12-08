@@ -2,8 +2,10 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {
   ArrowRightLeft,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ListChecks,
   Plus,
   Repeat,
   Trash2,
@@ -18,6 +20,8 @@ import type {
   SubEvent,
   TodoCompletion,
   TodoItem,
+  TodoPriority,
+  TodoSubtask,
 } from '../types/planner';
 import {
   addDays,
@@ -30,8 +34,11 @@ import {
 import {
   expandEventsForDates,
   getLooseTodosForDate,
+  getPriorityMeta,
+  isSubtaskCompletedOnDate,
   isTodoCompletedOnDate,
 } from '../utils/recurrence';
+import {DeleteChoiceModal} from './DeleteChoiceModal';
 
 type ScopeMode = 'day' | 'multi' | 'range' | 'all';
 
@@ -46,8 +53,29 @@ interface TodoListViewProps {
   allTodos: TodoItem[];
   completions: TodoCompletion[];
   onToggleTodo: (todoId: string, dateStr: string) => void;
-  onQuickAddLooseTodo: (title: string, dateStr: string) => Promise<void>;
-  onDeleteLooseTodo: (todoId: string) => Promise<void>;
+  onSetTodoCompleted: (
+    todoId: string,
+    dateStr: string,
+    completed: boolean
+  ) => Promise<void>;
+  onQuickAddLooseTodo: (
+    title: string,
+    dateStr: string,
+    priority?: TodoPriority
+  ) => Promise<void>;
+  onUpdateTodoFields: (
+    todoId: string,
+    patch: {title?: string; priority?: TodoPriority; subtasks?: TodoSubtask[]}
+  ) => Promise<void>;
+  onToggleTodoSubtask: (
+    todoId: string,
+    subtaskId: string,
+    dateStr: string,
+    isRecurringContext: boolean
+  ) => Promise<void>;
+  onAddTodoSubtask: (todoId: string, title: string) => Promise<void>;
+  onDeleteTodoSubtask: (todoId: string, subtaskId: string) => Promise<void>;
+  onDeleteTodo: (todoId: string) => Promise<void>;
   onReassignTodo: (
     todoId: string,
     targetEventId: string | null,
@@ -64,6 +92,7 @@ interface UnifiedTodoRow {
   subLabel: string | null;
   colorHex: string;
   isLoose: boolean;
+  isRecurringContext: boolean;
 }
 
 function buildDateSequence(startStr: string, endStr: string, maxDays = 180): string[] {
@@ -89,8 +118,13 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
   allTodos,
   completions,
   onToggleTodo,
+  onSetTodoCompleted,
   onQuickAddLooseTodo,
-  onDeleteLooseTodo,
+  onUpdateTodoFields,
+  onToggleTodoSubtask,
+  onAddTodoSubtask,
+  onDeleteTodoSubtask,
+  onDeleteTodo,
   onReassignTodo,
 }) => {
   const todayStr = toLocalDateStr(new Date());
@@ -100,10 +134,18 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
   const [rangeEnd, setRangeEnd] = useState<string>(() => addDays(selectedDate, 6));
 
   const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
+  const [sortByPriority, setSortByPriority] = useState<boolean>(false);
   const [quickTitle, setQuickTitle] = useState('');
+  const [quickPriority, setQuickPriority] = useState<TodoPriority>(0);
   const [assignRowKey, setAssignRowKey] = useState<string | null>(null);
+  const [expandedRowKeys, setExpandedRowKeys] = useState<Set<string>>(new Set());
+  const [subtaskInputs, setSubtaskInputs] = useState<Record<string, string>>({});
+  const [deleteTarget, setDeleteTarget] = useState<{
+    todo: TodoItem;
+    dateStr: string;
+    isDone: boolean;
+  } | null>(null);
 
-  // Close assign popover on outside click or Escape
   useEffect(() => {
     if (!assignRowKey) return;
     const handlePointerDown = (e: PointerEvent) => {
@@ -118,7 +160,7 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
       setAssignRowKey(null);
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setAssignRowKey(null);
+      if (e.key === 'Escape' && !deleteTarget) setAssignRowKey(null);
     };
     document.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('keydown', handleKeyDown);
@@ -126,7 +168,7 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
       document.removeEventListener('pointerdown', handlePointerDown, true);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [assignRowKey]);
+  }, [assignRowKey, deleteTarget]);
 
   const scopeDates = useMemo<string[]>(() => {
     if (scopeMode === 'day') return [selectedDate];
@@ -136,7 +178,6 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
     if (scopeMode === 'range') {
       return buildDateSequence(rangeStart, rangeEnd, 180);
     }
-    // 'all': combine explicit dates of all non-recurring items + a rolling window (-7d..+30d) for recurring items
     const dateSet = new Set<string>();
     for (let i = -7; i <= 30; i++) {
       dateSet.add(addDays(todayStr, i));
@@ -201,6 +242,7 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
             subLabel: sub ? sub.title : null,
             colorHex: occ.colorHex,
             isLoose: false,
+            isRecurringContext: Boolean(occ.isRecurring && !t.due_date),
           });
         }
       }
@@ -215,11 +257,11 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           subLabel: null,
           colorHex: '#475569',
           isLoose: true,
+          isRecurringContext: Boolean(t.recurrence_rule),
         });
       }
     }
 
-    // In 'all' mode, also include any undated loose To-Dos if present
     if (scopeMode === 'all') {
       const undatedLoose = allTodos.filter((t) => t.event_id === null && !t.due_date);
       for (const t of undatedLoose) {
@@ -231,6 +273,7 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           subLabel: null,
           colorHex: '#475569',
           isLoose: true,
+          isRecurringContext: Boolean(t.recurrence_rule),
         });
       }
     }
@@ -264,8 +307,13 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
         groups.push({dateStr: r.dateStr, items: next});
       }
     }
+    if (sortByPriority) {
+      for (const g of groups) {
+        g.items.sort((a, b) => (b.todo.priority ?? 0) - (a.todo.priority ?? 0));
+      }
+    }
     return groups;
-  }, [filteredRows]);
+  }, [filteredRows, sortByPriority]);
 
   const headingLabel = useMemo(() => {
     if (scopeMode === 'day') return formatGermanDateFull(selectedDate);
@@ -297,12 +345,20 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
 
   const stepAmount = scopeMode === 'multi' ? multiDaysCount : 1;
 
+  const toggleRowExpand = (rowKey: string) => {
+    setExpandedRowKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowKey)) next.delete(rowKey);
+      else next.add(rowKey);
+      return next;
+    });
+  };
+
   return (
     <div className="h-full overflow-y-auto bg-slate-50/50">
       <div className="mx-auto max-w-3xl px-4 py-6 pb-24 sm:px-6">
         {/* Scope Mode & Status Filter Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Scope Selector */}
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1">
             {(
               [
@@ -322,7 +378,7 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                     setRangeEnd(addDays(selectedDate, 6));
                   }
                 }}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
                   scopeMode === opt.key
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -333,28 +389,41 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
             ))}
           </div>
 
-          {/* Status Filter */}
-          <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
-            {(
-              [
-                {key: 'all', label: 'Alle'},
-                {key: 'open', label: 'Offen'},
-                {key: 'done', label: 'Erledigt'},
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setFilter(item.key)}
-                className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                  filter === item.key
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSortByPriority((v) => !v)}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                sortByPriority
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              Nach Priorität
+            </button>
+
+            <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+              {(
+                [
+                  {key: 'all', label: 'Alle'},
+                  {key: 'open', label: 'Offen'},
+                  {key: 'done', label: 'Erledigt'},
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setFilter(item.key)}
+                  className={`rounded-md px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                    filter === item.key
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -449,13 +518,14 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
 
         {/* Quick Add */}
         <form
-          className="mt-4 flex gap-2"
+          className="mt-4 flex flex-wrap gap-2"
           onSubmit={async (e) => {
             e.preventDefault();
             if (!quickTitle.trim()) return;
             const targetDate = scopeMode === 'range' ? rangeStart : selectedDate;
-            await onQuickAddLooseTodo(quickTitle.trim(), targetDate);
+            await onQuickAddLooseTodo(quickTitle.trim(), targetDate, quickPriority);
             setQuickTitle('');
+            setQuickPriority(0);
           }}
         >
           <input
@@ -463,8 +533,19 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
             value={quickTitle}
             onChange={(e) => setQuickTitle(e.target.value)}
             placeholder="Neues Tages-To-Do eintragen..."
-            className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
+            className="min-w-[180px] flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
           />
+          <select
+            value={quickPriority}
+            onChange={(e) => setQuickPriority(Number(e.target.value) as TodoPriority)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 outline-none"
+            aria-label="Priorität"
+          >
+            <option value={0}>Prio: Normal</option>
+            <option value={1}>Prio: Niedrig</option>
+            <option value={2}>Prio: Mittel</option>
+            <option value={3}>Prio: Hoch</option>
+          </select>
           <button
             type="submit"
             className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 whitespace-nowrap"
@@ -512,44 +593,80 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                         row.dateStr
                       );
                       const isAssignOpen = assignRowKey === row.rowKey;
+                      const isExpanded = expandedRowKeys.has(row.rowKey);
+                      const subtasks = row.todo.subtasks || [];
+                      const doneSubCount = subtasks.filter((st) =>
+                        isSubtaskCompletedOnDate(st, row.dateStr, row.isRecurringContext)
+                      ).length;
+                      const prioMeta = getPriorityMeta(row.todo.priority);
 
                       return (
                         <div key={row.rowKey} className="relative px-4 py-3 hover:bg-slate-50/80">
-                          <div className="flex min-h-[44px] items-center justify-between gap-3">
-                            <button
-                              type="button"
-                              onClick={() => onToggleTodo(row.todo.id, row.dateStr)}
-                              className="flex min-w-0 flex-1 items-center gap-3.5 text-left"
-                            >
-                              <span
+                          <div className="flex min-h-[44px] items-center justify-between gap-2.5">
+                            <div className="flex min-w-0 flex-1 items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => onToggleTodo(row.todo.id, row.dateStr)}
                                 className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
                                   done
                                     ? 'border-blue-600 bg-blue-600 text-white'
                                     : 'border-slate-300 bg-white'
                                 }`}
+                                aria-label="Abhaken"
                               >
                                 {done && <Check className="h-3.5 w-3.5" />}
-                              </span>
+                              </button>
 
                               <span
                                 className="h-3 w-3 shrink-0 rounded-full"
                                 style={{backgroundColor: row.colorHex}}
                               />
 
-                              <div className="min-w-0 flex-1">
-                                <div
-                                  className={`text-sm font-medium ${
-                                    done ? 'text-slate-400 line-through' : 'text-slate-900'
-                                  }`}
-                                >
-                                  {row.todo.title}
+                              {/* Clicking text opens/collapses subtasks */}
+                              <button
+                                type="button"
+                                onClick={() => toggleRowExpand(row.rowKey)}
+                                className="min-w-0 flex-1 text-left"
+                                title="Klicken zum Auf- oder Zuklappen der Unteraufgaben"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`text-sm font-medium ${
+                                      done ? 'text-slate-400 line-through' : 'text-slate-900'
+                                    }`}
+                                  >
+                                    {row.todo.title}
+                                  </span>
+                                  {isExpanded ? (
+                                    <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+                                  ) : (
+                                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />
+                                  )}
                                 </div>
+
                                 <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                                   <span className="truncate">{row.sourceLabel}</span>
                                   {row.subLabel && (
                                     <>
                                       <span aria-hidden="true">·</span>
                                       <span className="truncate">{row.subLabel}</span>
+                                    </>
+                                  )}
+                                  {prioMeta.shortLabel && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-semibold text-slate-700">
+                                        Priorität: {prioMeta.shortLabel}
+                                      </span>
+                                    </>
+                                  )}
+                                  {subtasks.length > 0 && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono-tabular inline-flex items-center gap-1 font-semibold text-slate-700">
+                                        <ListChecks className="h-3.5 w-3.5 text-slate-400" />
+                                        {doneSubCount} von {subtasks.length} abgeschlossen
+                                      </span>
                                     </>
                                   )}
                                   {row.todo.recurrence_rule && (
@@ -562,11 +679,26 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                                     </>
                                   )}
                                 </div>
-                              </div>
-                            </button>
+                              </button>
+                            </div>
 
                             <div className="flex shrink-0 items-center gap-1">
-                              {/* Icon-only Reassign Button */}
+                              <select
+                                value={row.todo.priority ?? 0}
+                                onChange={(e) =>
+                                  void onUpdateTodoFields(row.todo.id, {
+                                    priority: Number(e.target.value) as TodoPriority,
+                                  })
+                                }
+                                className={`rounded-lg border px-2 py-1 text-[11px] font-medium outline-none ${prioMeta.className}`}
+                                aria-label="Priorität ändern"
+                              >
+                                <option value={0}>Normal</option>
+                                <option value={1}>Niedrig</option>
+                                <option value={2}>Mittel</option>
+                                <option value={3}>Hoch</option>
+                              </select>
+
                               <button
                                 type="button"
                                 data-list-popover-trigger="true"
@@ -582,18 +714,116 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                                 <ArrowRightLeft className="h-4 w-4" />
                               </button>
 
-                              {row.isLoose && (
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteLooseTodo(row.todo.id)}
-                                  className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                                  title="To-Do löschen"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    todo: row.todo,
+                                    dateStr: row.dateStr,
+                                    isDone: done,
+                                  })
+                                }
+                                className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                title="Durchstreichen oder ganz löschen"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
                             </div>
                           </div>
+
+                          {/* Expandable Subtasks */}
+                          {isExpanded && (
+                            <div className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2.5 pl-8">
+                              {subtasks.map((st) => {
+                                const stDone = isSubtaskCompletedOnDate(
+                                  st,
+                                  row.dateStr,
+                                  row.isRecurringContext
+                                );
+                                return (
+                                  <div
+                                    key={st.id}
+                                    className="flex items-center justify-between gap-2 text-xs"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void onToggleTodoSubtask(
+                                          row.todo.id,
+                                          st.id,
+                                          row.dateStr,
+                                          row.isRecurringContext
+                                        )
+                                      }
+                                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                    >
+                                      <span
+                                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                          stDone
+                                            ? 'border-blue-600 bg-blue-600 text-white'
+                                            : 'border-slate-300 bg-white'
+                                        }`}
+                                      >
+                                        {stDone && <Check className="h-3 w-3 stroke-[3]" />}
+                                      </span>
+                                      <span
+                                        className={`truncate ${
+                                          stDone
+                                            ? 'text-slate-400 line-through'
+                                            : 'text-slate-800'
+                                        }`}
+                                      >
+                                        {st.title}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void onDeleteTodoSubtask(row.todo.id, st.id)
+                                      }
+                                      className="rounded p-1 text-slate-400 hover:text-red-600"
+                                      aria-label="Unteraufgabe entfernen"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+
+                              <form
+                                className="flex items-center gap-2 pt-1"
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  const val = (subtaskInputs[row.rowKey] || '').trim();
+                                  if (!val) return;
+                                  await onAddTodoSubtask(row.todo.id, val);
+                                  setSubtaskInputs((prev) => ({
+                                    ...prev,
+                                    [row.rowKey]: '',
+                                  }));
+                                }}
+                              >
+                                <input
+                                  type="text"
+                                  value={subtaskInputs[row.rowKey] || ''}
+                                  onChange={(e) =>
+                                    setSubtaskInputs((prev) => ({
+                                      ...prev,
+                                      [row.rowKey]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Neue Unteraufgabe..."
+                                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-blue-500"
+                                />
+                                <button
+                                  type="submit"
+                                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  + Unteraufgabe
+                                </button>
+                              </form>
+                            </div>
+                          )}
 
                           {/* Target Picker Popover */}
                           {isAssignOpen && (
@@ -713,6 +943,26 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Delete Choice Modal */}
+      <DeleteChoiceModal
+        isOpen={deleteTarget !== null}
+        itemTitle={deleteTarget?.todo.title || ''}
+        isAlreadyDone={deleteTarget?.isDone}
+        onCancel={() => setDeleteTarget(null)}
+        onStrikeThrough={async () => {
+          if (deleteTarget) {
+            await onSetTodoCompleted(deleteTarget.todo.id, deleteTarget.dateStr, true);
+          }
+          setDeleteTarget(null);
+        }}
+        onDeletePermanent={async () => {
+          if (deleteTarget) {
+            await onDeleteTodo(deleteTarget.todo.id);
+          }
+          setDeleteTarget(null);
+        }}
+      />
     </div>
   );
 };

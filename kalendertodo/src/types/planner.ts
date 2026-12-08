@@ -9,6 +9,15 @@ export interface RecurrenceRule {
   until?: string | null;
 }
 
+export type TodoPriority = 0 | 1 | 2 | 3; // 0 = Normal, 1 = Niedrig, 2 = Mittel, 3 = Hoch
+
+export interface TodoSubtask {
+  id: string;
+  title: string;
+  completed?: boolean;
+  completed_dates?: string[];
+}
+
 export interface Category {
   id: string;
   user_id: string;
@@ -59,6 +68,8 @@ export interface TodoItem {
   due_date: string | null; // YYYY-MM-DD
   title: string;
   sort_order: number;
+  priority: TodoPriority;
+  subtasks: TodoSubtask[];
   recurrence_rule: RecurrenceRule | null;
   created_at: string;
 }
@@ -86,6 +97,27 @@ export interface AttachmentItem {
   created_at: string;
 }
 
+export interface CustomList {
+  id: string;
+  user_id: string;
+  title: string;
+  color: string;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface CustomListItem {
+  id: string;
+  user_id: string;
+  list_id: string;
+  title: string;
+  is_done: boolean;
+  priority: TodoPriority;
+  subtasks: TodoSubtask[];
+  sort_order: number;
+  created_at: string;
+}
+
 export interface EventOccurrence {
   occurrenceKey: string; // `${event.id}::${originalDate}`
   event: CalendarEvent;
@@ -105,9 +137,12 @@ export interface EventOccurrence {
   attachments: AttachmentItem[];
   overlapIndex: number;
   overlapCount: number;
+  layoutLeftPct: number;
+  layoutWidthPct: number;
+  layoutZOffset: number;
 }
 
-export type ViewMode = 'week' | 'day' | 'list' | 'settings';
+export type ViewMode = 'week' | 'day' | 'list' | 'lists' | 'settings';
 
 export interface PlannerDataState {
   categories: Category[];
@@ -117,4 +152,6 @@ export interface PlannerDataState {
   todos: TodoItem[];
   completions: TodoCompletion[];
   attachments: AttachmentItem[];
+  customLists: CustomList[];
+  customListItems: CustomListItem[];
 }

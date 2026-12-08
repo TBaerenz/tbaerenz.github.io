@@ -5,12 +5,16 @@ import type {
   AttachmentItem,
   CalendarEvent,
   Category,
+  CustomList,
+  CustomListItem,
   EventException,
   PlannerDataState,
   RecurrenceRule,
   SubEvent,
   TodoCompletion,
   TodoItem,
+  TodoPriority,
+  TodoSubtask,
 } from '../types/planner';
 import {sanitizeExternalUrl} from '../utils/color';
 import {toLocalDateStr} from '../utils/date';
@@ -23,7 +27,137 @@ const EMPTY_DATA: PlannerDataState = {
   todos: [],
   completions: [],
   attachments: [],
+  customLists: [],
+  customListItems: [],
 };
+
+const CUSTOM_LISTS_FALLBACK_KEY = 'kalendertodo-custom-lists-v1';
+const TODO_EXTRAS_FALLBACK_KEY = 'kalendertodo-todo-extras-v1';
+
+interface TodoExtraFallback {
+  priority?: TodoPriority;
+  subtasks?: TodoSubtask[];
+}
+
+function readTodoExtrasFallback(): Record<string, TodoExtraFallback> {
+  try {
+    const raw = localStorage.getItem(TODO_EXTRAS_FALLBACK_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeTodoExtrasFallback(todoId: string, extra: TodoExtraFallback) {
+  try {
+    const current = readTodoExtrasFallback();
+    current[todoId] = {
+      ...current[todoId],
+      ...extra,
+    };
+    localStorage.setItem(TODO_EXTRAS_FALLBACK_KEY, JSON.stringify(current));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readCustomListsFallback(): {lists: CustomList[]; items: CustomListItem[]} {
+  try {
+    const raw = localStorage.getItem(CUSTOM_LISTS_FALLBACK_KEY);
+    if (!raw) return {lists: [], items: []};
+    const parsed = JSON.parse(raw);
+    return {
+      lists: Array.isArray(parsed?.lists) ? parsed.lists : [],
+      items: Array.isArray(parsed?.items) ? parsed.items : [],
+    };
+  } catch {
+    return {lists: [], items: []};
+  }
+}
+
+function writeCustomListsFallback(lists: CustomList[], items: CustomListItem[]) {
+  try {
+    localStorage.setItem(CUSTOM_LISTS_FALLBACK_KEY, JSON.stringify({lists, items}));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isMissingSchemaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as {code?: unknown}).code || '') : '';
+  const message =
+    'message' in err ? String((err as {message?: unknown}).message || '').toLowerCase() : '';
+  if (['42703', '42P01', 'PGRST204', 'PGRST205'].includes(code)) return true;
+  return (
+    message.includes('does not exist') ||
+    message.includes('schema cache') ||
+    message.includes('custom_lists') ||
+    message.includes('custom_list_items') ||
+    (message.includes('column') && (message.includes('priority') || message.includes('subtasks')))
+  );
+}
+
+function normalizeTodoRow(row: Record<string, unknown>, extras: Record<string, TodoExtraFallback>): TodoItem {
+  const id = String(row.id);
+  const extra = extras[id];
+  const rawPriority =
+    typeof row.priority === 'number'
+      ? row.priority
+      : typeof extra?.priority === 'number'
+        ? extra.priority
+        : 0;
+  const clampedPriority = ([0, 1, 2, 3].includes(rawPriority) ? rawPriority : 0) as TodoPriority;
+
+  const rawSubtasks = Array.isArray(row.subtasks)
+    ? (row.subtasks as TodoSubtask[])
+    : Array.isArray(extra?.subtasks)
+      ? extra.subtasks
+      : [];
+
+  return {
+    id,
+    user_id: String(row.user_id || ''),
+    event_id: row.event_id ? String(row.event_id) : null,
+    sub_event_id: row.sub_event_id ? String(row.sub_event_id) : null,
+    due_date: row.due_date ? String(row.due_date) : null,
+    title: String(row.title || ''),
+    sort_order: typeof row.sort_order === 'number' ? row.sort_order : 0,
+    priority: clampedPriority,
+    subtasks: rawSubtasks.map((s) => ({
+      id: String(s.id || crypto.randomUUID()),
+      title: String(s.title || ''),
+      completed: Boolean(s.completed),
+      completed_dates: Array.isArray(s.completed_dates) ? s.completed_dates : [],
+    })),
+    recurrence_rule: (row.recurrence_rule as RecurrenceRule | null) || null,
+    created_at: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+function normalizeCustomListItemRow(row: Record<string, unknown>): CustomListItem {
+  const rawPriority = typeof row.priority === 'number' ? row.priority : 0;
+  const clampedPriority = ([0, 1, 2, 3].includes(rawPriority) ? rawPriority : 0) as TodoPriority;
+  const rawSubtasks = Array.isArray(row.subtasks) ? (row.subtasks as TodoSubtask[]) : [];
+  return {
+    id: String(row.id),
+    user_id: String(row.user_id || ''),
+    list_id: String(row.list_id || ''),
+    title: String(row.title || ''),
+    is_done: Boolean(row.is_done),
+    priority: clampedPriority,
+    subtasks: rawSubtasks.map((s) => ({
+      id: String(s.id || crypto.randomUUID()),
+      title: String(s.title || ''),
+      completed: Boolean(s.completed),
+      completed_dates: Array.isArray(s.completed_dates) ? s.completed_dates : [],
+    })),
+    sort_order: typeof row.sort_order === 'number' ? row.sort_order : 0,
+    created_at: String(row.created_at || new Date().toISOString()),
+  };
+}
 
 export interface SubEventDraft {
   id?: string;
@@ -38,6 +172,8 @@ export interface EventTodoDraft {
   title: string;
   subEventKey: string | null; // matches SubEventDraft.tempKey or sub_event id
   due_date?: string | null;
+  priority: TodoPriority;
+  subtasks: TodoSubtask[];
   recurrence_rule: RecurrenceRule | null;
 }
 
@@ -74,6 +210,7 @@ export function usePlannerData() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState<boolean>(false);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [schemaNeedsMigration, setSchemaNeedsMigration] = useState<boolean>(false);
   const [data, setData] = useState<PlannerDataState>(EMPTY_DATA);
 
   const isEmailAllowed = useCallback((candidateUser: User | null): {allowed: boolean; email: string} => {
@@ -113,7 +250,6 @@ export function usePlannerData() {
           `Zugriff während der Testphase auf ${ALLOWED_EMAIL} beschränkt (angemeldet als ${check.email || 'unbekannt'}).`
         );
         setAuthLoading(false);
-        // Sign out outside the synchronous auth listener lock
         setTimeout(() => {
           void supabase?.auth.signOut();
         }, 0);
@@ -135,8 +271,7 @@ export function usePlannerData() {
         settledByListener = true;
         applySessionUser(session.user);
       } else if (event === 'INITIAL_SESSION') {
-        // Wait for getSession() before treating INITIAL_SESSION(null) as logged out
-        // in case OAuth hash exchange is still completing.
+        // Wait for getSession()
       }
     });
 
@@ -189,14 +324,57 @@ export function usePlannerData() {
         throw firstError;
       }
 
+      const extras = readTodoExtrasFallback();
+      const todoRows = (todoRes.data || []) as Array<Record<string, unknown>>;
+      const missingTodoColumns =
+        todoRows.length > 0 &&
+        (typeof todoRows[0].priority === 'undefined' || !('subtasks' in todoRows[0]));
+
+      // Load custom lists safely in separate try/catch so missing tables never break calendar
+      let customLists: CustomList[] = [];
+      let customListItems: CustomListItem[] = [];
+      let missingListsTables = false;
+
+      try {
+        const [listsRes, itemsRes] = await Promise.all([
+          supabase.from('custom_lists').select('*').order('sort_order', {ascending: true}),
+          supabase.from('custom_list_items').select('*').order('sort_order', {ascending: true}),
+        ]);
+        if (listsRes.error || itemsRes.error) {
+          const err = listsRes.error || itemsRes.error;
+          if (isMissingSchemaError(err)) {
+            missingListsTables = true;
+            const fb = readCustomListsFallback();
+            customLists = fb.lists;
+            customListItems = fb.items;
+          }
+        } else {
+          customLists = (listsRes.data || []) as CustomList[];
+          customListItems = ((itemsRes.data || []) as Array<Record<string, unknown>>).map(
+            normalizeCustomListItemRow
+          );
+        }
+      } catch {
+        missingListsTables = true;
+        const fb = readCustomListsFallback();
+        customLists = fb.lists;
+        customListItems = fb.items;
+      }
+
+      if (missingListsTables || missingTodoColumns) {
+        setSchemaNeedsMigration(true);
+      }
+
       setData({
         categories: (catRes.data || []) as Category[],
         events: (evRes.data || []) as CalendarEvent[],
         exceptions: (exRes.data || []) as EventException[],
         subEvents: (subRes.data || []) as SubEvent[],
-        todos: (todoRes.data || []) as TodoItem[],
+        todos: todoRows.map((r) => normalizeTodoRow(r, extras)),
         completions: (compRes.data || []) as TodoCompletion[],
         attachments: (attRes.data || []) as AttachmentItem[],
+        customLists,
+        customListItems,
       });
     } catch (err) {
       const msg =
@@ -286,7 +464,6 @@ export function usePlannerData() {
   > => {
     if (!supabase || !user) return undefined;
 
-    // Single-occurrence exception update
     if (payload.eventId && payload.scope === 'single' && payload.occurrenceDate) {
       const {error} = await supabase.from('event_exceptions').upsert(
         {
@@ -389,15 +566,13 @@ export function usePlannerData() {
       }
     }
 
-    // Sync event todos (preserve single-date To-Dos belonging to other occurrence dates)
+    // Sync event todos
     const startLocalDate = toLocalDateStr(new Date(payload.start_at));
     const existingTodoIds = data.todos
       .filter((t) => {
         if (t.event_id !== eventId) return false;
         if (!payload.recurrence_rule || !t.due_date) return true;
-        return (
-          t.due_date === payload.occurrenceDate || t.due_date === startLocalDate
-        );
+        return t.due_date === payload.occurrenceDate || t.due_date === startLocalDate;
       })
       .map((t) => t.id);
     const keptTodoIds = new Set(payload.todos.map((t) => t.id).filter(Boolean) as string[]);
@@ -415,6 +590,9 @@ export function usePlannerData() {
       }
       const resolvedSubId = td.subEventKey ? tempKeyToSubId.get(td.subEventKey) || null : null;
       const resolvedDueDate = payload.recurrence_rule ? (td.due_date ?? null) : null;
+      const priority = td.priority ?? 0;
+      const subtasks = td.subtasks ?? [];
+
       if (td.id) {
         const {error} = await supabase
           .from('todos')
@@ -423,11 +601,31 @@ export function usePlannerData() {
             sub_event_id: resolvedSubId,
             due_date: resolvedDueDate,
             sort_order: i,
+            priority,
+            subtasks,
             recurrence_rule: td.recurrence_rule,
           })
           .eq('id', td.id)
           .eq('user_id', user.id);
-        if (error) throw error;
+
+        if (error && isMissingSchemaError(error)) {
+          setSchemaNeedsMigration(true);
+          writeTodoExtrasFallback(td.id, {priority, subtasks});
+          const {error: retryErr} = await supabase
+            .from('todos')
+            .update({
+              title: td.title.trim(),
+              sub_event_id: resolvedSubId,
+              due_date: resolvedDueDate,
+              sort_order: i,
+              recurrence_rule: td.recurrence_rule,
+            })
+            .eq('id', td.id)
+            .eq('user_id', user.id);
+          if (retryErr) throw retryErr;
+        } else if (error) {
+          throw error;
+        }
         savedTodoIds.push(td.id);
       } else {
         const {data: insertedTodo, error} = await supabase
@@ -439,16 +637,41 @@ export function usePlannerData() {
             due_date: resolvedDueDate,
             title: td.title.trim(),
             sort_order: i,
+            priority,
+            subtasks,
             recurrence_rule: td.recurrence_rule,
           })
           .select('id')
           .single();
-        if (error) throw error;
-        savedTodoIds.push(insertedTodo.id as string);
+
+        if (error && isMissingSchemaError(error)) {
+          setSchemaNeedsMigration(true);
+          const {data: retryInserted, error: retryErr} = await supabase
+            .from('todos')
+            .insert({
+              user_id: user.id,
+              event_id: eventId,
+              sub_event_id: resolvedSubId,
+              due_date: resolvedDueDate,
+              title: td.title.trim(),
+              sort_order: i,
+              recurrence_rule: td.recurrence_rule,
+            })
+            .select('id')
+            .single();
+          if (retryErr) throw retryErr;
+          const newId = retryInserted.id as string;
+          writeTodoExtrasFallback(newId, {priority, subtasks});
+          savedTodoIds.push(newId);
+        } else if (error) {
+          throw error;
+        } else {
+          savedTodoIds.push(insertedTodo.id as string);
+        }
       }
     }
 
-    // Sync attachments (upload pending files first)
+    // Sync attachments
     const existingAtts = data.attachments.filter((a) => a.event_id === eventId);
     const keptAttIds = new Set(payload.attachments.map((a) => a.id).filter(Boolean) as string[]);
     const attsToDelete = existingAtts.filter((a) => !keptAttIds.has(a.id));
@@ -615,7 +838,6 @@ export function usePlannerData() {
       );
       if (error) throw error;
     } else {
-      // Remove storage files first
       const eventAtts = data.attachments.filter((a) => a.event_id === event.id && a.storage_path);
       if (eventAtts.length > 0) {
         await supabase.storage
@@ -633,14 +855,17 @@ export function usePlannerData() {
   };
 
   // --- Todos & Date-Specific Completions ---
-  const toggleTodoCompletion = async (todoId: string, dateStr: string) => {
+  const setTodoCompleted = async (todoId: string, dateStr: string, completed: boolean) => {
     if (!supabase || !user) return;
 
     const existing = data.completions.find(
       (c) => c.todo_id === todoId && c.completed_date === dateStr
     );
 
-    if (existing) {
+    if (completed && existing) return;
+    if (!completed && !existing) return;
+
+    if (!completed && existing) {
       setData((prev) => ({
         ...prev,
         completions: prev.completions.filter((c) => c.id !== existing.id),
@@ -654,7 +879,7 @@ export function usePlannerData() {
         await refreshAll();
         throw error;
       }
-    } else {
+    } else if (completed && !existing) {
       const optimistic: TodoCompletion = {
         id: `temp-${crypto.randomUUID()}`,
         user_id: user.id,
@@ -688,29 +913,62 @@ export function usePlannerData() {
     }
   };
 
+  const toggleTodoCompletion = async (todoId: string, dateStr: string) => {
+    const existing = data.completions.some(
+      (c) => c.todo_id === todoId && c.completed_date === dateStr
+    );
+    await setTodoCompleted(todoId, dateStr, !existing);
+  };
+
   const createLooseTodo = async (
     title: string,
     dueDate: string,
-    recurrenceRule: RecurrenceRule | null = null
+    recurrenceRule: RecurrenceRule | null = null,
+    priority: TodoPriority = 0,
+    subtasks: TodoSubtask[] = []
   ) => {
     if (!supabase || !user || !title.trim()) return;
+    const sortOrder = data.todos.filter((t) => t.event_id === null).length;
     const {error} = await supabase.from('todos').insert({
       user_id: user.id,
       event_id: null,
       sub_event_id: null,
       due_date: dueDate,
       title: title.trim(),
-      sort_order: data.todos.filter((t) => t.event_id === null).length,
+      sort_order: sortOrder,
+      priority,
+      subtasks,
       recurrence_rule: recurrenceRule,
     });
-    if (error) throw error;
+    if (error && isMissingSchemaError(error)) {
+      setSchemaNeedsMigration(true);
+      const {data: inserted, error: retryErr} = await supabase
+        .from('todos')
+        .insert({
+          user_id: user.id,
+          event_id: null,
+          sub_event_id: null,
+          due_date: dueDate,
+          title: title.trim(),
+          sort_order: sortOrder,
+          recurrence_rule: recurrenceRule,
+        })
+        .select('id')
+        .single();
+      if (retryErr) throw retryErr;
+      writeTodoExtrasFallback(inserted.id as string, {priority, subtasks});
+    } else if (error) {
+      throw error;
+    }
     await refreshAll({silent: true});
   };
 
   const createEventTodo = async (
     eventId: string,
     subEventId: string | null,
-    title: string
+    title: string,
+    priority: TodoPriority = 0,
+    subtasks: TodoSubtask[] = []
   ) => {
     if (!supabase || !user || !title.trim()) return;
     const nextOrder = data.todos.filter((t) => t.event_id === eventId).length;
@@ -721,10 +979,144 @@ export function usePlannerData() {
       due_date: null,
       title: title.trim(),
       sort_order: nextOrder,
+      priority,
+      subtasks,
       recurrence_rule: null,
     });
-    if (error) throw error;
+    if (error && isMissingSchemaError(error)) {
+      setSchemaNeedsMigration(true);
+      const {data: inserted, error: retryErr} = await supabase
+        .from('todos')
+        .insert({
+          user_id: user.id,
+          event_id: eventId,
+          sub_event_id: subEventId,
+          due_date: null,
+          title: title.trim(),
+          sort_order: nextOrder,
+          recurrence_rule: null,
+        })
+        .select('id')
+        .single();
+      if (retryErr) throw retryErr;
+      writeTodoExtrasFallback(inserted.id as string, {priority, subtasks});
+    } else if (error) {
+      throw error;
+    }
     await refreshAll({silent: true});
+  };
+
+  const updateTodoFields = async (
+    todoId: string,
+    patch: {title?: string; priority?: TodoPriority; subtasks?: TodoSubtask[]}
+  ) => {
+    if (!supabase || !user) return;
+    setData((prev) => ({
+      ...prev,
+      todos: prev.todos.map((t) => (t.id === todoId ? {...t, ...patch} : t)),
+    }));
+    const dbPatch: Record<string, unknown> = {};
+    if (typeof patch.title === 'string') dbPatch.title = patch.title.trim();
+    if (typeof patch.priority === 'number') dbPatch.priority = patch.priority;
+    if (Array.isArray(patch.subtasks)) dbPatch.subtasks = patch.subtasks;
+
+    const {error} = await supabase
+      .from('todos')
+      .update(dbPatch)
+      .eq('id', todoId)
+      .eq('user_id', user.id);
+
+    if (error && isMissingSchemaError(error)) {
+      setSchemaNeedsMigration(true);
+      writeTodoExtrasFallback(todoId, {
+        priority: patch.priority,
+        subtasks: patch.subtasks,
+      });
+      if (typeof patch.title === 'string') {
+        await supabase
+          .from('todos')
+          .update({title: patch.title.trim()})
+          .eq('id', todoId)
+          .eq('user_id', user.id);
+      }
+      return;
+    }
+    if (error) {
+      await refreshAll({silent: true});
+      throw error;
+    }
+  };
+
+  const toggleTodoSubtask = async (
+    todoId: string,
+    subtaskId: string,
+    dateStr: string,
+    isRecurringContext: boolean
+  ) => {
+    const todo = data.todos.find((t) => t.id === todoId);
+    if (!todo) return;
+    const nextSubtasks = (todo.subtasks || []).map((st) => {
+      if (st.id !== subtaskId) return st;
+      if (isRecurringContext) {
+        const dates = st.completed_dates || [];
+        const exists = dates.includes(dateStr);
+        return {
+          ...st,
+          completed_dates: exists ? dates.filter((d) => d !== dateStr) : [...dates, dateStr],
+        };
+      }
+      return {
+        ...st,
+        completed: !st.completed,
+      };
+    });
+    await updateTodoFields(todoId, {subtasks: nextSubtasks});
+  };
+
+  const addTodoSubtask = async (todoId: string, title: string) => {
+    if (!title.trim()) return;
+    const todo = data.todos.find((t) => t.id === todoId);
+    if (!todo) return;
+    const nextSubtasks: TodoSubtask[] = [
+      ...(todo.subtasks || []),
+      {
+        id: crypto.randomUUID(),
+        title: title.trim(),
+        completed: false,
+        completed_dates: [],
+      },
+    ];
+    await updateTodoFields(todoId, {subtasks: nextSubtasks});
+  };
+
+  const deleteTodoSubtask = async (todoId: string, subtaskId: string) => {
+    const todo = data.todos.find((t) => t.id === todoId);
+    if (!todo) return;
+    const nextSubtasks = (todo.subtasks || []).filter((st) => st.id !== subtaskId);
+    await updateTodoFields(todoId, {subtasks: nextSubtasks});
+  };
+
+  const reorderEventTodos = async (orderedTodoIds: string[]) => {
+    if (!supabase || !user || orderedTodoIds.length === 0) return;
+    const orderMap = new Map<string, number>();
+    orderedTodoIds.forEach((id, idx) => orderMap.set(id, idx));
+
+    setData((prev) => ({
+      ...prev,
+      todos: prev.todos.map((t) =>
+        orderMap.has(t.id) ? {...t, sort_order: orderMap.get(t.id)!} : t
+      ),
+    }));
+
+    await Promise.all(
+      orderedTodoIds.map((id, idx) =>
+        supabase!
+          .from('todos')
+          .update({sort_order: idx})
+          .eq('id', id)
+          .eq('user_id', user.id)
+      )
+    );
   };
 
   const reassignTodo = async (
@@ -767,13 +1159,225 @@ export function usePlannerData() {
 
   const deleteTodo = async (todoId: string) => {
     if (!supabase || !user) return;
+    setData((prev) => ({
+      ...prev,
+      todos: prev.todos.filter((t) => t.id !== todoId),
+      completions: prev.completions.filter((c) => c.todo_id !== todoId),
+    }));
     const {error} = await supabase
       .from('todos')
       .delete()
       .eq('id', todoId)
       .eq('user_id', user.id);
+    if (error) {
+      await refreshAll({silent: true});
+      throw error;
+    }
+  };
+
+  // --- Custom Lists (Independent from Calendar & Calendar Todos) ---
+  const createCustomList = async (title: string, color: string) => {
+    if (!supabase || !user || !title.trim()) return null;
+    const nextOrder = data.customLists.length;
+    const {data: inserted, error} = await supabase
+      .from('custom_lists')
+      .insert({
+        user_id: user.id,
+        title: title.trim(),
+        color: color.toUpperCase(),
+        sort_order: nextOrder,
+      })
+      .select('*')
+      .single();
+
+    if (error && isMissingSchemaError(error)) {
+      setSchemaNeedsMigration(true);
+      const localList: CustomList = {
+        id: crypto.randomUUID(),
+        user_id: user.id,
+        title: title.trim(),
+        color: color.toUpperCase(),
+        sort_order: nextOrder,
+        created_at: new Date().toISOString(),
+      };
+      setData((prev) => {
+        const nextLists = [...prev.customLists, localList];
+        writeCustomListsFallback(nextLists, prev.customListItems);
+        return {...prev, customLists: nextLists};
+      });
+      return localList;
+    }
     if (error) throw error;
-    await refreshAll();
+    const created = inserted as CustomList;
+    setData((prev) => ({...prev, customLists: [...prev.customLists, created]}));
+    return created;
+  };
+
+  const updateCustomList = async (id: string, title: string, color: string) => {
+    if (!supabase || !user || !title.trim()) return;
+    setData((prev) => {
+      const nextLists = prev.customLists.map((l) =>
+        l.id === id ? {...l, title: title.trim(), color: color.toUpperCase()} : l
+      );
+      if (schemaNeedsMigration) writeCustomListsFallback(nextLists, prev.customListItems);
+      return {...prev, customLists: nextLists};
+    });
+
+    if (schemaNeedsMigration) return;
+    const {error} = await supabase
+      .from('custom_lists')
+      .update({title: title.trim(), color: color.toUpperCase()})
+      .eq('id', id)
+      .eq('user_id', user.id);
+    if (error && isMissingSchemaError(error)) {
+      setSchemaNeedsMigration(true);
+      return;
+    }
+    if (error) throw error;
+  };
+
+  const deleteCustomList = async (id: string) => {
+    if (!supabase || !user) return;
+    setData((prev) => {
+      const nextLists = prev.customLists.filter((l) => l.id !== id);
+      const nextItems = prev.customListItems.filter((it) => it.list_id !== id);
+      if (schemaNeedsMigration) writeCustomListsFallback(nextLists, nextItems);
+      return {...prev, customLists: nextLists, customListItems: nextItems};
+    });
+
+    if (schemaNeedsMigration) return;
+    const {error} = await supabase
+      .from('custom_lists')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+    if (error && isMissingSchemaError(error)) {
+      setSchemaNeedsMigration(true);
+      return;
+    }
+    if (error) throw error;
+  };
+
+  const createCustomListItem = async (
+    listId: string,
+    title: string,
+    priority: TodoPriority = 0,
+    subtasks: TodoSubtask[] = []
+  ) => {
+    if (!supabase || !user || !title.trim()) return;
+    const nextOrder = data.customListItems.filter((it) => it.list_id === listId).length;
+    const {data: inserted, error} = await supabase
+      .from('custom_list_items')
+      .insert({
+        user_id: user.id,
+        list_id: listId,
+        title: title.trim(),
+        is_done: false,
+        priority,
+        subtasks,
+        sort_order: nextOrder,
+      })
+      .select('*')
+      .single();
+
+    if (error && isMissingSchemaError(error)) {
+      setSchemaNeedsMigration(true);
+      const localItem: CustomListItem = {
+        id: crypto.randomUUID(),
+        user_id: user.id,
+        list_id: listId,
+        title: title.trim(),
+        is_done: false,
+        priority,
+        subtasks,
+        sort_order: nextOrder,
+        created_at: new Date().toISOString(),
+      };
+      setData((prev) => {
+        const nextItems = [...prev.customListItems, localItem];
+        writeCustomListsFallback(prev.customLists, nextItems);
+        return {...prev, customListItems: nextItems};
+      });
+      return;
+    }
+    if (error) throw error;
+    const created = normalizeCustomListItemRow(inserted as Record<string, unknown>);
+    setData((prev) => ({...prev, customListItems: [...prev.customListItems, created]}));
+  };
+
+  const updateCustomListItem = async (
+    id: string,
+    patch: Partial<Pick<CustomListItem, 'title' | 'is_done' | 'priority' | 'subtasks' | 'sort_order'>>
+  ) => {
+    if (!supabase || !user) return;
+    setData((prev) => {
+      const nextItems = prev.customListItems.map((it) =>
+        it.id === id ? {...it, ...patch} : it
+      );
+      if (schemaNeedsMigration) writeCustomListsFallback(prev.customLists, nextItems);
+      return {...prev, customListItems: nextItems};
+    });
+
+    if (schemaNeedsMigration) return;
+    const dbPatch: Record<string, unknown> = {...patch};
+    if (typeof patch.title === 'string') dbPatch.title = patch.title.trim();
+
+    const {error} = await supabase
+      .from('custom_list_items')
+      .update(dbPatch)
+      .eq('id', id)
+      .eq('user_id', user.id);
+    if (error && isMissingSchemaError(error)) {
+      setSchemaNeedsMigration(true);
+      return;
+    }
+    if (error) throw error;
+  };
+
+  const deleteCustomListItem = async (id: string) => {
+    if (!supabase || !user) return;
+    setData((prev) => {
+      const nextItems = prev.customListItems.filter((it) => it.id !== id);
+      if (schemaNeedsMigration) writeCustomListsFallback(prev.customLists, nextItems);
+      return {...prev, customListItems: nextItems};
+    });
+
+    if (schemaNeedsMigration) return;
+    const {error} = await supabase
+      .from('custom_list_items')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+    if (error && isMissingSchemaError(error)) {
+      setSchemaNeedsMigration(true);
+      return;
+    }
+    if (error) throw error;
+  };
+
+  const reorderCustomListItems = async (orderedIds: string[]) => {
+    if (!supabase || !user || orderedIds.length === 0) return;
+    const orderMap = new Map<string, number>();
+    orderedIds.forEach((id, idx) => orderMap.set(id, idx));
+
+    setData((prev) => {
+      const nextItems = prev.customListItems.map((it) =>
+        orderMap.has(it.id) ? {...it, sort_order: orderMap.get(it.id)!} : it
+      );
+      if (schemaNeedsMigration) writeCustomListsFallback(prev.customLists, nextItems);
+      return {...prev, customListItems: nextItems};
+    });
+
+    if (schemaNeedsMigration) return;
+    await Promise.all(
+      orderedIds.map((id, idx) =>
+        supabase!
+          .from('custom_list_items')
+          .update({sort_order: idx})
+          .eq('id', id)
+          .eq('user_id', user.id)
+      )
+    );
   };
 
   const getAttachmentSignedUrl = async (attachment: AttachmentItem): Promise<string | null> => {
@@ -837,6 +1441,7 @@ export function usePlannerData() {
     authError,
     dataLoading,
     dataError,
+    schemaNeedsMigration,
     data,
     signInWithGoogle,
     signOut,
@@ -847,12 +1452,25 @@ export function usePlannerData() {
     saveEvent,
     moveOrResizeOccurrence,
     deleteEvent,
+    setTodoCompleted,
     toggleTodoCompletion,
     createLooseTodo,
     createEventTodo,
+    updateTodoFields,
+    toggleTodoSubtask,
+    addTodoSubtask,
+    deleteTodoSubtask,
+    reorderEventTodos,
     reassignTodo,
     updateTodoRecurrence,
     deleteTodo,
+    createCustomList,
+    updateCustomList,
+    deleteCustomList,
+    createCustomListItem,
+    updateCustomListItem,
+    deleteCustomListItem,
+    reorderCustomListItems,
     getAttachmentSignedUrl,
     downloadAttachment,
     openAttachment,
