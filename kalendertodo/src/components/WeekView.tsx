@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ExternalLink,
   FileText,
+  Link2,
   ListPlus,
   ListTodo,
   Palette,
@@ -110,8 +111,7 @@ interface WeekViewProps {
 
 interface PopoutTabState {
   occurrenceKey: string;
-  itemType: 'todo' | 'attachment';
-  itemId: string;
+  focusedItemId?: string;
 }
 
 interface QuickAddState {
@@ -516,6 +516,14 @@ export const WeekView: React.FC<WeekViewProps> = ({
     editingCatOccKey,
     flushWeekDrafts,
   ]);
+
+  const popoutOcc = useMemo(
+    () =>
+      popout
+        ? occurrences.find((o) => o.occurrenceKey === popout.occurrenceKey) || null
+        : null,
+    [occurrences, popout]
+  );
 
   const occurrencesByDate = useMemo(() => {
     const map = new Map<string, EventOccurrence[]>();
@@ -2019,7 +2027,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         className="absolute -right-2.5 top-1 z-20 flex flex-col sm:-right-3"
                       >
                         {tabItems.slice(0, 5).map((item, idx) => {
-                          const isActive = activePopoutForThis?.itemId === item.id;
+                          const isActive =
+                            activePopoutForThis !== null &&
+                            (!activePopoutForThis.focusedItemId ||
+                              activePopoutForThis.focusedItemId === item.id);
                           const isDone =
                             item.kind === 'todo' &&
                             isTodoCompletedOnDate(completions, item.id, occ.displayDate);
@@ -2034,14 +2045,16 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 setSubQuickAdd(null);
                                 setOpenLooseDay(null);
                                 setAssignPickerTodoId(null);
-                                if (isActive) {
+                                if (
+                                  popout?.occurrenceKey === occ.occurrenceKey &&
+                                  popout?.focusedItemId === item.id
+                                ) {
                                   setPopout(null);
                                 } else {
                                   setPopoutShowDone(false);
                                   setPopout({
                                     occurrenceKey: occ.occurrenceKey,
-                                    itemType: item.kind,
-                                    itemId: item.id,
+                                    focusedItemId: item.id,
                                   });
                                 }
                               }}
@@ -2446,405 +2459,6 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         </div>
                       )}
 
-                      {/* Popout Box over adjacent columns */}
-                      {activePopoutForThis && (
-                        <div
-                          data-no-drag="true"
-                          data-week-popover="true"
-                          onClick={(e) => e.stopPropagation()}
-                          className={`absolute top-0 z-50 w-64 rounded-xl border bg-white p-3 shadow-2xl ${
-                            popoutLeftSide ? 'right-full mr-2' : 'left-full ml-3.5'
-                          }`}
-                          style={{borderColor: theme.lightBorder}}
-                        >
-                          <div className="mb-2 flex items-center justify-between gap-2">
-                            <span
-                              className="truncate text-xs font-semibold"
-                              style={{color: theme.lightText}}
-                            >
-                              {occ.title}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setPopout(null)}
-                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-
-                          {/* Focused Item */}
-                          {(() => {
-                            const selectedTab = tabItems.find(
-                              (t) => t.id === activePopoutForThis.itemId
-                            );
-                            if (!selectedTab) return null;
-
-                            if (selectedTab.kind === 'todo') {
-                              const done = isTodoCompletedOnDate(
-                                completions,
-                                selectedTab.id,
-                                occ.displayDate
-                              );
-                              const sub = selectedTab.todo.sub_event_id
-                                ? occ.subEvents.find(
-                                    (s) => s.id === selectedTab.todo.sub_event_id
-                                  )
-                                : null;
-                              const pickerOpen =
-                                assignPickerTodoId === `pop::${selectedTab.id}`;
-                              return (
-                                <div
-                                  className={`rounded-lg border p-2.5 transition-all ${
-                                    recentlyMovedTodoId === selectedTab.id
-                                      ? 'ring-2 ring-blue-500 shadow-sm'
-                                      : ''
-                                  }`}
-                                  style={{
-                                    backgroundColor: theme.lightBg,
-                                    borderColor: theme.lightBorder,
-                                  }}
-                                >
-                                  {sub && (
-                                    <div className="mb-1 text-[10px] font-medium text-slate-500">
-                                      Unterbereich: {sub.title}
-                                    </div>
-                                  )}
-                                  <div className="flex items-start justify-between gap-1.5">
-                                    <div className="flex min-w-0 flex-1 items-start gap-2 text-left">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          onToggleTodo(selectedTab.id, occ.displayDate)
-                                        }
-                                        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                                          done
-                                            ? 'border-blue-600 bg-blue-600 text-white'
-                                            : 'border-slate-400 bg-white'
-                                        }`}
-                                        aria-label="Abhaken"
-                                      >
-                                        {done && <Check className="h-3 w-3" />}
-                                      </button>
-                                      {editingTodoId === selectedTab.id ? (
-                                        <input
-                                          type="text"
-                                          autoFocus
-                                          value={editingTodoTitle}
-                                          onClick={(e) => e.stopPropagation()}
-                                          onChange={(e) => setEditingTodoTitle(e.target.value)}
-                                          onBlur={async () => {
-                                            const clean = editingTodoTitle.trim();
-                                            setEditingTodoId(null);
-                                            if (
-                                              clean &&
-                                              clean !== selectedTab.label &&
-                                              onUpdateTodoFields
-                                            ) {
-                                              await onUpdateTodoFields(selectedTab.id, {
-                                                title: clean,
-                                              });
-                                            }
-                                          }}
-                                          onKeyDown={async (e) => {
-                                            if (e.key === 'Enter') {
-                                              e.preventDefault();
-                                              const clean = editingTodoTitle.trim();
-                                              setEditingTodoId(null);
-                                              if (
-                                                clean &&
-                                                clean !== selectedTab.label &&
-                                                onUpdateTodoFields
-                                              ) {
-                                                await onUpdateTodoFields(selectedTab.id, {
-                                                  title: clean,
-                                                });
-                                              }
-                                            } else if (e.key === 'Escape') {
-                                              setEditingTodoId(null);
-                                            }
-                                          }}
-                                          className="min-w-0 flex-1 rounded border border-blue-400 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 outline-none"
-                                        />
-                                      ) : (
-                                        <span
-                                          onDoubleClick={(e) => {
-                                            if (!onUpdateTodoFields) return;
-                                            e.stopPropagation();
-                                            setEditingTodoId(selectedTab.id);
-                                            setEditingTodoTitle(selectedTab.label);
-                                          }}
-                                          className={`min-w-0 flex-1 cursor-text text-xs font-medium ${
-                                            done
-                                              ? 'text-slate-400 line-through'
-                                              : 'text-slate-900'
-                                          }`}
-                                          title="Doppelklick: Name ändern"
-                                        >
-                                          {selectedTab.label}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="flex shrink-0 items-center gap-0.5">
-                                      {onUpdateTodoFields && (
-                                        <>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              void onUpdateTodoFields(selectedTab.id, {
-                                                is_starred: !selectedTab.todo.is_starred,
-                                              })
-                                            }
-                                            className={`rounded p-1 ${
-                                              selectedTab.todo.is_starred
-                                                ? 'text-amber-500 hover:bg-white/70'
-                                                : 'text-slate-400 hover:bg-white/70 hover:text-amber-500'
-                                            }`}
-                                            title={
-                                              selectedTab.todo.is_starred
-                                                ? 'Stern entfernen'
-                                                : 'Mit Stern markieren'
-                                            }
-                                            aria-label="Stern umschalten"
-                                          >
-                                            <Star
-                                              className="h-3.5 w-3.5"
-                                              fill={
-                                                selectedTab.todo.is_starred
-                                                  ? 'currentColor'
-                                                  : 'none'
-                                              }
-                                            />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              markRecentlyMoved(selectedTab.id);
-                                              void onUpdateTodoFields(selectedTab.id, {
-                                                priority: nextTodoPriority(
-                                                  selectedTab.todo.priority
-                                                ),
-                                              });
-                                            }}
-                                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                                              getPriorityMeta(selectedTab.todo.priority)
-                                                .className
-                                            }`}
-                                            title="Priorität wechseln (Niedrig → Mittel → Hoch)"
-                                          >
-                                            {
-                                              getPriorityMeta(selectedTab.todo.priority)
-                                                .shortLabel
-                                            }
-                                          </button>
-                                        </>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setAssignPickerTodoId(
-                                            pickerOpen ? null : `pop::${selectedTab.id}`
-                                          )
-                                        }
-                                        className="shrink-0 rounded p-1 text-slate-500 hover:bg-white/70 hover:text-slate-900"
-                                        title="Anderem Termin / Untertermin zuweisen"
-                                        aria-label="Zuweisen"
-                                      >
-                                        <ArrowRightLeft className="h-3.5 w-3.5" />
-                                      </button>
-                                    </div>
-                                  </div>
-
-                                  {pickerOpen && (
-                                    <div className="mt-2 rounded-lg border border-slate-200 bg-white p-1.5 text-[11px]">
-                                      <button
-                                        type="button"
-                                        onClick={async () => {
-                                          await onReassignTodo(
-                                            selectedTab.id,
-                                            null,
-                                            null,
-                                            occ.displayDate
-                                          );
-                                          setAssignPickerTodoId(null);
-                                          setPopout(null);
-                                        }}
-                                        className="w-full rounded px-1.5 py-1 text-left text-slate-600 hover:bg-slate-50"
-                                      >
-                                        Loses Tages-To-Do ({formatDayNumber(occ.displayDate)}.)
-                                      </button>
-                                      {dayOccs.map((targetOcc) => (
-                                        <div
-                                          key={targetOcc.occurrenceKey}
-                                          className="space-y-0.5"
-                                        >
-                                          <button
-                                            type="button"
-                                            onClick={async () => {
-                                              await onReassignTodo(
-                                                selectedTab.id,
-                                                targetOcc.event.id,
-                                                null,
-                                                occ.displayDate
-                                              );
-                                              setAssignPickerTodoId(null);
-                                              setPopout(null);
-                                            }}
-                                            className="w-full truncate rounded px-1.5 py-1 text-left font-medium text-slate-800 hover:bg-slate-50"
-                                          >
-                                            {targetOcc.title}
-                                          </button>
-                                          {targetOcc.subEvents.map((se) => (
-                                            <button
-                                              key={se.id}
-                                              type="button"
-                                              onClick={async () => {
-                                                await onReassignTodo(
-                                                  selectedTab.id,
-                                                  targetOcc.event.id,
-                                                  se.id,
-                                                  occ.displayDate
-                                                );
-                                                setAssignPickerTodoId(null);
-                                                setPopout(null);
-                                              }}
-                                              className="w-full truncate rounded py-0.5 pl-4 pr-1.5 text-left text-slate-600 hover:bg-slate-50"
-                                            >
-                                              ↳ {se.title}
-                                            </button>
-                                          ))}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            }
-
-                            return (
-                              <div
-                                className="rounded-lg border p-2.5"
-                                style={{
-                                  backgroundColor: theme.lightBg,
-                                  borderColor: theme.lightBorder,
-                                }}
-                              >
-                                <div className="mb-1.5 text-xs font-medium text-slate-900">
-                                  {selectedTab.label}
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenAttachment(selectedTab.att)}
-                                  className="inline-flex items-center gap-1.5 rounded-md bg-white px-2.5 py-1 text-xs font-medium text-slate-800 shadow-xs hover:bg-slate-50"
-                                >
-                                  <ExternalLink className="h-3 w-3" />
-                                  <span>
-                                    {selectedTab.att.type === 'link'
-                                      ? 'Link öffnen'
-                                      : 'Dokument öffnen'}
-                                  </span>
-                                </button>
-                              </div>
-                            );
-                          })()}
-
-                          {(() => {
-                            const otherItems = tabItems.filter(
-                              (t) => t.id !== activePopoutForThis.itemId
-                            );
-                            const otherOpen = otherItems.filter(
-                              (t) =>
-                                !(
-                                  t.kind === 'todo' &&
-                                  isTodoCompletedOnDate(completions, t.id, occ.displayDate)
-                                )
-                            );
-                            const otherDone = otherItems.filter(
-                              (t) =>
-                                t.kind === 'todo' &&
-                                isTodoCompletedOnDate(completions, t.id, occ.displayDate)
-                            );
-
-                            if (otherOpen.length === 0 && otherDone.length === 0) return null;
-                            return (
-                              <div className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2">
-                                {otherOpen.length > 0 && (
-                                  <div>
-                                    <div className="mb-1 text-[10px] font-medium text-slate-400">
-                                      Weitere Elemente ({otherOpen.length})
-                                    </div>
-                                    <div className="flex flex-wrap gap-1">
-                                      {otherOpen.map((t) => (
-                                        <button
-                                          key={t.id}
-                                          type="button"
-                                          onClick={() => {
-                                            setAssignPickerTodoId(null);
-                                            setPopout({
-                                              occurrenceKey: occ.occurrenceKey,
-                                              itemType: t.kind,
-                                              itemId: t.id,
-                                            });
-                                          }}
-                                          className="max-w-full truncate rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-700 hover:bg-slate-100"
-                                        >
-                                          {t.label}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-
-                                {otherDone.length > 0 && (
-                                  <div className="rounded-lg border border-slate-200/80 bg-slate-50/70">
-                                    <button
-                                      type="button"
-                                      onClick={() => setPopoutShowDone((v) => !v)}
-                                      className="flex w-full items-center gap-1 px-2 py-1 text-[10px] font-medium text-slate-500 hover:text-slate-800"
-                                    >
-                                      {popoutShowDone ? (
-                                        <ChevronDown className="h-3 w-3" />
-                                      ) : (
-                                        <ChevronRight className="h-3 w-3" />
-                                      )}
-                                      <span>Erledigte To-Dos ({otherDone.length})</span>
-                                    </button>
-                                    {popoutShowDone && (
-                                      <div className="flex flex-wrap gap-1 border-t border-slate-200/60 p-1.5">
-                                        {otherDone.map((t) => (
-                                          <button
-                                            key={t.id}
-                                            type="button"
-                                            onClick={() => {
-                                              setAssignPickerTodoId(null);
-                                              setPopout({
-                                                occurrenceKey: occ.occurrenceKey,
-                                                itemType: t.kind,
-                                                itemId: t.id,
-                                              });
-                                            }}
-                                            className="max-w-full truncate rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-400 line-through hover:text-slate-700"
-                                          >
-                                            {t.label}
-                                          </button>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })()}
-
-                          <button
-                            type="button"
-                            onClick={() => onOpenDay(occ.displayDate, occ.occurrenceKey)}
-                            className="mt-2.5 w-full rounded-lg border border-slate-200 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                          >
-                            In Tagesansicht öffnen
-                          </button>
-                        </div>
-                      )}
                     </div>
                   );
                 })}
@@ -2877,6 +2491,403 @@ export const WeekView: React.FC<WeekViewProps> = ({
           })}
         </div>
       </div>
+
+      {/* Small Modal showing ALL To-Dos & Attachments of clicked event */}
+      {popoutOcc && (
+        <div
+          data-week-popover="true"
+          data-no-drag="true"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setPopout(null);
+              setAssignPickerTodoId(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]"
+        >
+          {(() => {
+            const theme = computeEventTheme(popoutOcc.colorHex);
+            const dayOccsForModal = occurrencesByDate.get(popoutOcc.displayDate) || [];
+            const sortedTodos = [...popoutOcc.todos].sort(compareTodosByPriority);
+            const openTodos = sortedTodos.filter(
+              (t) => !isTodoCompletedOnDate(completions, t.id, popoutOcc.displayDate)
+            );
+            const doneTodos = sortedTodos.filter((t) =>
+              isTodoCompletedOnDate(completions, t.id, popoutOcc.displayDate)
+            );
+
+            const renderModalTodo = (todo: TodoItem, done: boolean) => {
+              const sub = todo.sub_event_id
+                ? popoutOcc.subEvents.find((s) => s.id === todo.sub_event_id)
+                : null;
+              const pickerOpen = assignPickerTodoId === `pop::${todo.id}`;
+              const isClickedFocus = popout?.focusedItemId === todo.id;
+              const isRecent = recentlyMovedTodoId === todo.id;
+
+              return (
+                <div
+                  key={todo.id}
+                  className={`rounded-lg border p-2 transition-all ${
+                    isRecent
+                      ? 'border-blue-500 bg-blue-50/70 ring-2 ring-blue-500'
+                      : isClickedFocus
+                        ? 'ring-2 ring-blue-300/80'
+                        : ''
+                  }`}
+                  style={{
+                    backgroundColor: isRecent ? undefined : theme.lightBg,
+                    borderColor: isRecent ? undefined : theme.lightBorder,
+                  }}
+                >
+                  {sub && (
+                    <div className="mb-1 text-[10px] font-medium text-slate-500">
+                      Untertermin: {sub.title}
+                    </div>
+                  )}
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="flex min-w-0 flex-1 items-start gap-2 text-left">
+                      <button
+                        type="button"
+                        onClick={() => onToggleTodo(todo.id, popoutOcc.displayDate)}
+                        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                          done
+                            ? 'border-blue-600 bg-blue-600 text-white'
+                            : 'border-slate-400 bg-white'
+                        }`}
+                        aria-label="Abhaken"
+                      >
+                        {done && <Check className="h-3 w-3" />}
+                      </button>
+
+                      {editingTodoId === todo.id ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingTodoTitle}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setEditingTodoTitle(e.target.value)}
+                          onBlur={async () => {
+                            const clean = editingTodoTitle.trim();
+                            setEditingTodoId(null);
+                            if (clean && clean !== todo.title && onUpdateTodoFields) {
+                              await onUpdateTodoFields(todo.id, {title: clean});
+                            }
+                          }}
+                          onKeyDown={async (e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const clean = editingTodoTitle.trim();
+                              setEditingTodoId(null);
+                              if (clean && clean !== todo.title && onUpdateTodoFields) {
+                                await onUpdateTodoFields(todo.id, {title: clean});
+                              }
+                            } else if (e.key === 'Escape') {
+                              setEditingTodoId(null);
+                            }
+                          }}
+                          className="min-w-0 flex-1 rounded border border-blue-400 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 outline-none"
+                        />
+                      ) : (
+                        <span
+                          onDoubleClick={(e) => {
+                            if (!onUpdateTodoFields) return;
+                            e.stopPropagation();
+                            setEditingTodoId(todo.id);
+                            setEditingTodoTitle(todo.title);
+                          }}
+                          className={`min-w-0 flex-1 cursor-text text-xs font-medium ${
+                            done ? 'text-slate-400 line-through' : 'text-slate-900'
+                          }`}
+                          title="Doppelklick: Name ändern"
+                        >
+                          {todo.title}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {onUpdateTodoFields && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onUpdateTodoFields(todo.id, {
+                                is_starred: !todo.is_starred,
+                              })
+                            }
+                            className={`rounded p-1 ${
+                              todo.is_starred
+                                ? 'text-amber-500 hover:bg-white/70'
+                                : 'text-slate-400 hover:bg-white/70 hover:text-amber-500'
+                            }`}
+                            title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                            aria-label="Stern umschalten"
+                          >
+                            <Star
+                              className="h-3.5 w-3.5"
+                              fill={todo.is_starred ? 'currentColor' : 'none'}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              markRecentlyMoved(todo.id);
+                              void onUpdateTodoFields(todo.id, {
+                                priority: nextTodoPriority(todo.priority),
+                              });
+                            }}
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                              getPriorityMeta(todo.priority).className
+                            }`}
+                            title="Priorität wechseln (Niedrig → Mittel → Hoch)"
+                          >
+                            {getPriorityMeta(todo.priority).shortLabel}
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAssignPickerTodoId(pickerOpen ? null : `pop::${todo.id}`)
+                        }
+                        className="shrink-0 rounded p-1 text-slate-500 hover:bg-white/70 hover:text-slate-900"
+                        title="Anderem Termin / Untertermin zuweisen"
+                        aria-label="Zuweisen"
+                      >
+                        <ArrowRightLeft className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {pickerOpen && (
+                    <div className="mt-2 rounded-lg border border-slate-200 bg-white p-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onReassignTodo(
+                            todo.id,
+                            null,
+                            null,
+                            popoutOcc.displayDate
+                          );
+                          setAssignPickerTodoId(null);
+                        }}
+                        className="w-full rounded px-1.5 py-1 text-left text-slate-600 hover:bg-slate-50"
+                      >
+                        Loses Tages-To-Do ({formatDayNumber(popoutOcc.displayDate)}.)
+                      </button>
+                      {dayOccsForModal.map((targetOcc) => (
+                        <div key={targetOcc.occurrenceKey} className="space-y-0.5">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onReassignTodo(
+                                todo.id,
+                                targetOcc.event.id,
+                                null,
+                                popoutOcc.displayDate
+                              );
+                              setAssignPickerTodoId(null);
+                            }}
+                            className="w-full truncate rounded px-1.5 py-1 text-left font-medium text-slate-800 hover:bg-slate-50"
+                          >
+                            {targetOcc.title}
+                          </button>
+                          {targetOcc.subEvents.map((se) => (
+                            <button
+                              key={se.id}
+                              type="button"
+                              onClick={async () => {
+                                await onReassignTodo(
+                                  todo.id,
+                                  targetOcc.event.id,
+                                  se.id,
+                                  popoutOcc.displayDate
+                                );
+                                setAssignPickerTodoId(null);
+                              }}
+                              className="w-full truncate rounded py-0.5 pl-4 pr-1.5 text-left text-slate-600 hover:bg-slate-50"
+                            >
+                              ↳ {se.title}
+                            </button>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            };
+
+            return (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="flex max-h-[82vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+              >
+                {/* Modal Header */}
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-full"
+                      style={{backgroundColor: popoutOcc.colorHex}}
+                    />
+                    <div className="min-w-0">
+                      <h3 className="truncate text-sm font-semibold text-slate-900">
+                        {popoutOcc.title}
+                      </h3>
+                      <p className="font-mono-tabular text-[11px] text-slate-500">
+                        {minutesToTimeStr(popoutOcc.startMinutes)}–
+                        {minutesToTimeStr(popoutOcc.endMinutes)}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPopout(null);
+                      setAssignPickerTodoId(null);
+                    }}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    aria-label="Schließen"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Modal Content: All Todos + All Attachments */}
+                <div className="flex-1 space-y-4 overflow-y-auto p-4">
+                  {/* To-Dos */}
+                  <section>
+                    <div className="mb-2 flex items-center justify-between">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        To-Dos ({sortedTodos.length})
+                      </h4>
+                      <span className="font-mono-tabular text-[11px] text-slate-400">
+                        {doneTodos.length}/{sortedTodos.length} erledigt
+                      </span>
+                    </div>
+
+                    {sortedTodos.length === 0 ? (
+                      <p className="rounded-lg border border-dashed border-slate-200 py-2.5 text-center text-xs text-slate-400">
+                        Noch keine To-Dos für diesen Termin.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {openTodos.map((t) => renderModalTodo(t, false))}
+
+                        {doneTodos.length > 0 && (
+                          <div className="mt-2 rounded-lg border border-slate-200/80 bg-slate-50/70">
+                            <button
+                              type="button"
+                              onClick={() => setPopoutShowDone((v) => !v)}
+                              className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                            >
+                              {popoutShowDone ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              )}
+                              <span>Erledigte To-Dos ({doneTodos.length})</span>
+                            </button>
+                            {popoutShowDone && (
+                              <div className="space-y-1.5 border-t border-slate-200/60 p-2">
+                                {doneTodos.map((t) => renderModalTodo(t, true))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Attachments & Links */}
+                  <section>
+                    <div className="mb-2 flex items-center justify-between">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        Anhänge &amp; Links ({popoutOcc.attachments.length})
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = popoutOcc;
+                          setPopout(null);
+                          onOpenEventAttachments(target);
+                        }}
+                        className="text-[11px] font-medium text-blue-600 hover:underline"
+                      >
+                        Verwalten
+                      </button>
+                    </div>
+
+                    {popoutOcc.attachments.length === 0 ? (
+                      <p className="rounded-lg border border-dashed border-slate-200 py-2.5 text-center text-xs text-slate-400">
+                        Keine Anhänge oder Links vorhanden.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {popoutOcc.attachments.map((att) => {
+                          const sub = att.sub_event_id
+                            ? popoutOcc.subEvents.find((s) => s.id === att.sub_event_id)
+                            : null;
+                          const isFocusedAtt = popout?.focusedItemId === att.id;
+                          return (
+                            <button
+                              key={att.id}
+                              type="button"
+                              onClick={() => onOpenAttachment(att)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors hover:brightness-95 ${
+                                isFocusedAtt ? 'ring-2 ring-blue-300/80' : ''
+                              }`}
+                              style={{
+                                backgroundColor: theme.lightBg,
+                                borderColor: theme.lightBorder,
+                              }}
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                {att.type === 'link' ? (
+                                  <Link2 className="h-3.5 w-3.5 shrink-0 text-slate-600" />
+                                ) : (
+                                  <FileText className="h-3.5 w-3.5 shrink-0 text-slate-600" />
+                                )}
+                                <div className="min-w-0">
+                                  {sub && (
+                                    <div className="text-[10px] text-slate-500">
+                                      Untertermin: {sub.title}
+                                    </div>
+                                  )}
+                                  <div className="truncate text-xs font-medium text-slate-900">
+                                    {att.title}
+                                  </div>
+                                </div>
+                              </div>
+                              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                </div>
+
+                {/* Modal Footer */}
+                <div className="border-t border-slate-200 bg-slate-50 px-4 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = popoutOcc;
+                      setPopout(null);
+                      onOpenDay(target.displayDate, target.occurrenceKey);
+                    }}
+                    className="w-full rounded-lg border border-slate-200 bg-white py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    In Tagesansicht öffnen
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
     </div>
   );
 };

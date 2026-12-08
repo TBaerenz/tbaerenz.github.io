@@ -1,5 +1,6 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  AlertTriangle,
   CalendarDays,
   CalendarRange,
   CheckSquare,
@@ -39,17 +40,81 @@ import type {
 import {getWeekDates, parseLocalDate, toLocalDateStr} from './utils/date';
 import {expandEventsForDates} from './utils/recurrence';
 
+const LAST_VIEW_STATE_KEY = 'kalendertodo-last-view-state';
+
+interface NavSnapshot {
+  viewMode: ViewMode;
+  selectedDate: string;
+  focusedOccurrenceKey: string | null;
+}
+
+function readSavedViewState(): NavSnapshot {
+  const defaultView: ViewMode =
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'day' : 'week';
+  const defaultDate = toLocalDateStr(new Date());
+  try {
+    const raw = localStorage.getItem(LAST_VIEW_STATE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<NavSnapshot>;
+      const validViews: ViewMode[] = ['week', 'day', 'list', 'lists', 'settings'];
+      const viewMode =
+        parsed.viewMode && validViews.includes(parsed.viewMode)
+          ? parsed.viewMode
+          : defaultView;
+      const selectedDate =
+        typeof parsed.selectedDate === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(parsed.selectedDate)
+          ? parsed.selectedDate
+          : defaultDate;
+      const focusedOccurrenceKey =
+        typeof parsed.focusedOccurrenceKey === 'string'
+          ? parsed.focusedOccurrenceKey
+          : null;
+      return {viewMode, selectedDate, focusedOccurrenceKey};
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    viewMode: defaultView,
+    selectedDate: defaultDate,
+    focusedOccurrenceKey: null,
+  };
+}
+
 export default function App() {
   const planner = usePlannerData();
   const isOnline = useOnlineStatus();
 
-  const [viewMode, setViewMode] = useState<ViewMode>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768 ? 'day' : 'week'
+  const initialNavRef = useRef<NavSnapshot | null>(null);
+  if (!initialNavRef.current) {
+    initialNavRef.current = readSavedViewState();
+  }
+
+  const [viewMode, setViewMode] = useState<ViewMode>(initialNavRef.current.viewMode);
+  const [selectedDate, setSelectedDate] = useState<string>(
+    initialNavRef.current.selectedDate
   );
-  const [selectedDate, setSelectedDate] = useState<string>(() =>
-    toLocalDateStr(new Date())
+  const [focusedOccurrenceKey, setFocusedOccurrenceKey] = useState<string | null>(
+    initialNavRef.current.focusedOccurrenceKey
   );
-  const [focusedOccurrenceKey, setFocusedOccurrenceKey] = useState<string | null>(null);
+  const [highlightedLooseTodoId, setHighlightedLooseTodoId] = useState<string | null>(
+    null
+  );
+  const [showLeaveWarning, setShowLeaveWarning] = useState(false);
+
+  const sessionIdRef = useRef<string>(
+    `kt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  );
+  const historyInitializedRef = useRef(false);
+  const ignoreNextPopRef = useRef(false);
+  const allowLeaveRef = useRef(false);
+  const latestSnapshotRef = useRef<NavSnapshot>({
+    viewMode,
+    selectedDate,
+    focusedOccurrenceKey,
+  });
+  latestSnapshotRef.current = {viewMode, selectedDate, focusedOccurrenceKey};
 
   // Quick-create event modal & attachments modal state (EventModal dissolved)
   const [modalOpen, setModalOpen] = useState(false);
@@ -91,6 +156,194 @@ export default function App() {
       void planner.openAttachment(att);
     }
   };
+
+  const isAuthenticated = Boolean(planner.isConfigured && planner.user);
+
+  const upgradeRootSentinelIfNeeded = useCallback(() => {
+    const sid = sessionIdRef.current;
+    const st = window.history.state as {
+      appRootBeforeGesture?: boolean;
+      sessionId?: string;
+    } | null;
+    if (st?.appRootBeforeGesture && st?.sessionId === sid) {
+      window.history.replaceState(
+        {appSentinel: true, sessionId: sid},
+        '',
+        window.location.href
+      );
+      window.history.pushState(
+        {appNav: true, sessionId: sid, snapshot: latestSnapshotRef.current},
+        '',
+        window.location.href
+      );
+    }
+  }, []);
+
+  const navigateTo = useCallback(
+    (patch: Partial<NavSnapshot>) => {
+      const prev = latestSnapshotRef.current;
+      const next: NavSnapshot = {
+        viewMode: patch.viewMode ?? prev.viewMode,
+        selectedDate: patch.selectedDate ?? prev.selectedDate,
+        focusedOccurrenceKey:
+          patch.focusedOccurrenceKey !== undefined
+            ? patch.focusedOccurrenceKey
+            : prev.focusedOccurrenceKey,
+      };
+      setViewMode(next.viewMode);
+      setSelectedDate(next.selectedDate);
+      setFocusedOccurrenceKey(next.focusedOccurrenceKey);
+      latestSnapshotRef.current = next;
+
+      if (next.viewMode !== prev.viewMode || next.selectedDate !== prev.selectedDate) {
+        upgradeRootSentinelIfNeeded();
+        window.history.pushState(
+          {appNav: true, sessionId: sessionIdRef.current, snapshot: next},
+          '',
+          window.location.href
+        );
+      }
+    },
+    [upgradeRootSentinelIfNeeded]
+  );
+
+  const handleFocusOccurrence = useCallback((nextKey: string | null) => {
+    setFocusedOccurrenceKey(nextKey);
+    const updated: NavSnapshot = {
+      ...latestSnapshotRef.current,
+      focusedOccurrenceKey: nextKey,
+    };
+    latestSnapshotRef.current = updated;
+    const st = window.history.state as {
+      appNav?: boolean;
+      sessionId?: string;
+    } | null;
+    if (st?.appNav && st?.sessionId === sessionIdRef.current) {
+      window.history.replaceState(
+        {...st, snapshot: updated},
+        '',
+        window.location.href
+      );
+    }
+  }, []);
+
+  // Persist current view & date across reloads (mobile & desktop)
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        LAST_VIEW_STATE_KEY,
+        JSON.stringify({viewMode, selectedDate, focusedOccurrenceKey})
+      );
+    } catch {
+      // ignore
+    }
+  }, [viewMode, selectedDate, focusedOccurrenceKey]);
+
+  // Intercept browser Back / Forward buttons and show leave warning at start of app history
+  useEffect(() => {
+    if (!isAuthenticated) {
+      historyInitializedRef.current = false;
+      return;
+    }
+
+    const sid = sessionIdRef.current;
+    if (!historyInitializedRef.current) {
+      historyInitializedRef.current = true;
+      const ua = (
+        navigator as Navigator & {userActivation?: {hasBeenActive?: boolean}}
+      ).userActivation;
+      if (ua?.hasBeenActive) {
+        window.history.replaceState(
+          {appSentinel: true, sessionId: sid},
+          '',
+          window.location.href
+        );
+        window.history.pushState(
+          {appNav: true, sessionId: sid, snapshot: latestSnapshotRef.current},
+          '',
+          window.location.href
+        );
+      } else {
+        window.history.replaceState(
+          {
+            appRootBeforeGesture: true,
+            appNav: true,
+            sessionId: sid,
+            snapshot: latestSnapshotRef.current,
+          },
+          '',
+          window.location.href
+        );
+      }
+    }
+
+    const onFirstGesture = () => {
+      upgradeRootSentinelIfNeeded();
+    };
+
+    const onPopState = (e: PopStateEvent) => {
+      if (allowLeaveRef.current) return;
+      const st = e.state as {
+        appSentinel?: boolean;
+        appNav?: boolean;
+        sessionId?: string;
+        snapshot?: NavSnapshot;
+      } | null;
+
+      if (!st || st.sessionId !== sid || st.appSentinel) {
+        if (st?.appSentinel && st?.sessionId === sid) {
+          ignoreNextPopRef.current = true;
+          window.history.forward();
+          window.setTimeout(() => {
+            ignoreNextPopRef.current = false;
+          }, 150);
+        } else {
+          window.history.pushState(
+            {appSentinel: true, sessionId: sid},
+            '',
+            window.location.href
+          );
+          window.history.pushState(
+            {appNav: true, sessionId: sid, snapshot: latestSnapshotRef.current},
+            '',
+            window.location.href
+          );
+        }
+        setShowLeaveWarning(true);
+        return;
+      }
+
+      if (st.appNav && st.snapshot) {
+        if (ignoreNextPopRef.current) {
+          ignoreNextPopRef.current = false;
+          return;
+        }
+        setShowLeaveWarning(false);
+        latestSnapshotRef.current = st.snapshot;
+        setViewMode(st.snapshot.viewMode);
+        setSelectedDate(st.snapshot.selectedDate);
+        setFocusedOccurrenceKey(st.snapshot.focusedOccurrenceKey ?? null);
+      }
+    };
+
+    window.addEventListener('pointerdown', onFirstGesture, {capture: true, once: true});
+    window.addEventListener('keydown', onFirstGesture, {capture: true, once: true});
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture, true);
+      window.removeEventListener('keydown', onFirstGesture, true);
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [isAuthenticated, upgradeRootSentinelIfNeeded]);
+
+  useEffect(() => {
+    if (!showLeaveWarning) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowLeaveWarning(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showLeaveWarning]);
 
   useEffect(() => {
     if (!modalOpen) {
@@ -196,7 +449,9 @@ export default function App() {
       <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 lg:gap-8 lg:px-6">
         <button
           type="button"
-          onClick={() => setViewMode(window.innerWidth < 768 ? 'day' : 'week')}
+          onClick={() =>
+            navigateTo({viewMode: window.innerWidth < 768 ? 'day' : 'week'})
+          }
           className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
         >
           KalenderToDo
@@ -215,7 +470,7 @@ export default function App() {
             <button
               key={tab.key}
               type="button"
-              onClick={() => setViewMode(tab.key)}
+              onClick={() => navigateTo({viewMode: tab.key})}
               className={`border-b-2 py-4 transition-colors whitespace-nowrap shrink-0 ${
                 viewMode === tab.key
                   ? 'border-slate-900 font-semibold text-slate-900'
@@ -267,17 +522,20 @@ export default function App() {
             {viewMode === 'week' && (
               <WeekView
                 selectedDate={selectedDate}
-                onSelectDate={setSelectedDate}
+                onSelectDate={(dateStr) => navigateTo({selectedDate: dateStr})}
                 occurrences={occurrences}
                 categories={planner.data.categories}
                 allTodos={planner.data.todos}
                 completions={planner.data.completions}
                 onOpenDay={(dateStr, focusKey) => {
-                  setSelectedDate(dateStr);
-                  setFocusedOccurrenceKey(focusKey || null);
-                  setViewMode('day');
+                  setHighlightedLooseTodoId(null);
+                  navigateTo({
+                    viewMode: 'day',
+                    selectedDate: dateStr,
+                    focusedOccurrenceKey: focusKey || null,
+                  });
                 }}
-                onSwitchView={setViewMode}
+                onSwitchView={(nextView) => navigateTo({viewMode: nextView})}
                 onCreateNewEvent={() => openNewEventModal(selectedDate, '09:00', '10:00')}
                 onCreateEventAt={openNewEventModal}
                 onUpdateEventDetails={handleUpdateEventDetails}
@@ -302,9 +560,11 @@ export default function App() {
             {viewMode === 'day' && (
               <DayView
                 selectedDate={selectedDate}
-                onSelectDate={setSelectedDate}
+                onSelectDate={(dateStr) => navigateTo({selectedDate: dateStr})}
                 focusedOccurrenceKey={focusedOccurrenceKey}
-                onFocusOccurrence={setFocusedOccurrenceKey}
+                onFocusOccurrence={handleFocusOccurrence}
+                highlightedLooseTodoId={highlightedLooseTodoId}
+                onClearHighlightedLooseTodo={() => setHighlightedLooseTodoId(null)}
                 occurrences={occurrences}
                 categories={planner.data.categories}
                 allTodos={planner.data.todos}
@@ -338,11 +598,14 @@ export default function App() {
             {viewMode === 'list' && (
               <TodoListView
                 selectedDate={selectedDate}
-                onSelectDate={setSelectedDate}
-                onOpenDay={(dateStr, focusKey) => {
-                  setSelectedDate(dateStr);
-                  setFocusedOccurrenceKey(focusKey || null);
-                  setViewMode('day');
+                onSelectDate={(dateStr) => navigateTo({selectedDate: dateStr})}
+                onOpenDay={(dateStr, focusKey, highlightTodoId) => {
+                  setHighlightedLooseTodoId(highlightTodoId || null);
+                  navigateTo({
+                    viewMode: 'day',
+                    selectedDate: dateStr,
+                    focusedOccurrenceKey: focusKey || null,
+                  });
                 }}
                 events={planner.data.events}
                 exceptions={planner.data.exceptions}
@@ -414,7 +677,7 @@ export default function App() {
             <button
               key={item.key}
               type="button"
-              onClick={() => setViewMode(item.key)}
+              onClick={() => navigateTo({viewMode: item.key})}
               className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
                 active ? 'text-blue-600' : 'text-slate-500'
               }`}
@@ -562,6 +825,56 @@ export default function App() {
                 editingLooseTodo.due_date || selectedDate
               ).getDay()}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Browser Back Leave-Warning Modal */}
+      {showLeaveWarning && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) setShowLeaveWarning(false);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-600">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Seite verlassen?
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  Es gibt keine vorherige Ansicht mehr im App-Verlauf. Wenn du weiter zurückgehst, verlässt du KalenderToDo.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowLeaveWarning(false)}
+                className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800"
+              >
+                Hier bleiben
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  allowLeaveRef.current = true;
+                  setShowLeaveWarning(false);
+                  window.history.go(-2);
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Trotzdem verlassen
+              </button>
+            </div>
           </div>
         </div>
       )}

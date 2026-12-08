@@ -64,6 +64,8 @@ interface DayViewProps {
   onSelectDate: (dateStr: string) => void;
   focusedOccurrenceKey: string | null;
   onFocusOccurrence: (key: string | null) => void;
+  highlightedLooseTodoId?: string | null;
+  onClearHighlightedLooseTodo?: () => void;
   occurrences: EventOccurrence[];
   categories: Category[];
   allTodos: TodoItem[];
@@ -173,6 +175,8 @@ export const DayView: React.FC<DayViewProps> = ({
   onSelectDate,
   focusedOccurrenceKey,
   onFocusOccurrence,
+  highlightedLooseTodoId,
+  onClearHighlightedLooseTodo,
   occurrences,
   categories,
   allTodos,
@@ -271,6 +275,7 @@ export const DayView: React.FC<DayViewProps> = ({
 
   const [recentlyMovedTodoId, setRecentlyMovedTodoId] = useState<string | null>(null);
   const recentMoveTimerRef = useRef<number | null>(null);
+  const looseTodoRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const markRecentlyMoved = useCallback((todoId: string) => {
     setRecentlyMovedTodoId(todoId);
     if (recentMoveTimerRef.current) {
@@ -286,6 +291,21 @@ export const DayView: React.FC<DayViewProps> = ({
       if (recentMoveTimerRef.current) window.clearTimeout(recentMoveTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!highlightedLooseTodoId) return;
+    const raf = requestAnimationFrame(() => {
+      const el = looseTodoRefs.current.get(highlightedLooseTodoId);
+      el?.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'smooth'});
+    });
+    const timer = window.setTimeout(() => {
+      onClearHighlightedLooseTodo?.();
+    }, 1900);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [highlightedLooseTodoId, onClearHighlightedLooseTodo]);
 
   const [assignPopoverTodoId, setAssignPopoverTodoId] = useState<string | null>(null);
   const [draggingTodoId, setDraggingTodoId] = useState<string | null>(null);
@@ -1226,22 +1246,54 @@ export const DayView: React.FC<DayViewProps> = ({
               ).length;
               const isExpanded = expandedTodoIds.has(todo.id);
               const isRecent = recentlyMovedTodoId === todo.id;
+              const isJumpHighlighted = highlightedLooseTodoId === todo.id;
 
               return (
-                <div key={todo.id} className="relative">
-                  <div
-                    draggable
-                    onDragStart={(e) => {
-                      setDraggingTodoId(todo.id);
-                      e.dataTransfer.setData('text/plain', todo.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                    }}
-                    onDragEnd={() => {
-                      setDraggingTodoId(null);
-                      setDropTarget(null);
-                    }}
+                <div
+                  key={todo.id}
+                  ref={(el) => {
+                    if (el) looseTodoRefs.current.set(todo.id, el);
+                    else looseTodoRefs.current.delete(todo.id);
+                  }}
+                  draggable
+                  onDragStart={(e) => {
+                    setDraggingTodoId(todo.id);
+                    e.dataTransfer.setData('text/plain', todo.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onDragEnd={() => {
+                    setDraggingTodoId(null);
+                    setDropTarget(null);
+                  }}
+                  className="relative"
+                >
+                  <motion.div
+                    animate={
+                      isJumpHighlighted
+                        ? {
+                            scale: [1, 1.07, 1, 1.07, 1],
+                            backgroundColor: [
+                              '#FFFFFF',
+                              '#DBEAFE',
+                              '#FFFFFF',
+                              '#DBEAFE',
+                              '#FFFFFF',
+                            ],
+                            boxShadow: [
+                              '0 0 0 0px rgba(37, 99, 235, 0)',
+                              '0 0 0 4px rgba(37, 99, 235, 0.55)',
+                              '0 0 0 0px rgba(37, 99, 235, 0)',
+                              '0 0 0 4px rgba(37, 99, 235, 0.55)',
+                              '0 0 0 0px rgba(37, 99, 235, 0)',
+                            ],
+                          }
+                        : undefined
+                    }
+                    transition={
+                      isJumpHighlighted ? {duration: 1.4, ease: 'easeInOut'} : undefined
+                    }
                     className={`rounded-lg border px-2 py-1 text-xs transition-all ${
-                      isRecent
+                      isJumpHighlighted || isRecent
                         ? 'border-blue-500 bg-blue-50/90 ring-2 ring-blue-500/80 shadow-sm'
                         : 'border-slate-200 bg-white'
                     } ${draggingTodoId === todo.id ? 'opacity-50' : ''}`}
@@ -1370,7 +1422,7 @@ export const DayView: React.FC<DayViewProps> = ({
                     </div>
 
                     {isExpanded && renderSubtasksSection(todo, Boolean(todo.recurrence_rule))}
-                  </div>
+                  </motion.div>
 
                   {assignPopoverTodoId === todo.id && (
                     <div className="absolute left-0 top-full z-50 w-60">

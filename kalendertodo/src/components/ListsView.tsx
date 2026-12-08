@@ -75,9 +75,25 @@ export const ListsView: React.FC<ListsViewProps> = ({
   onDeleteItem,
   onReorderItems,
 }) => {
-  const [selectedListId, setSelectedListId] = useState<string | null>(
-    () => lists[0]?.id || null
-  );
+  const [selectedListId, setSelectedListId] = useState<string | null>(() => {
+    try {
+      const saved = localStorage.getItem('kalendertodo-selected-list-id');
+      if (saved) return saved;
+    } catch {
+      // ignore
+    }
+    return lists[0]?.id || null;
+  });
+
+  useEffect(() => {
+    try {
+      if (selectedListId) {
+        localStorage.setItem('kalendertodo-selected-list-id', selectedListId);
+      }
+    } catch {
+      // ignore
+    }
+  }, [selectedListId]);
   const [newListTitle, setNewListTitle] = useState('');
   const [newListColor, setNewListColor] = useState<string>(LIST_COLORS[0]);
   const [showNewListForm, setShowNewListForm] = useState(false);
@@ -116,7 +132,6 @@ export const ListsView: React.FC<ListsViewProps> = ({
 
   useEffect(() => {
     if (lists.length === 0) {
-      setSelectedListId(null);
       return;
     }
     if (!selectedListId || !lists.some((l) => l.id === selectedListId)) {

@@ -49,7 +49,11 @@ type ScopeMode = 'day' | 'multi' | 'range' | 'all';
 interface TodoListViewProps {
   selectedDate: string;
   onSelectDate: (dateStr: string) => void;
-  onOpenDay: (dateStr: string, focusOccurrenceKey?: string) => void;
+  onOpenDay: (
+    dateStr: string,
+    focusOccurrenceKey?: string,
+    highlightTodoId?: string
+  ) => void;
   events: CalendarEvent[];
   exceptions: EventException[];
   categories: Category[];
@@ -137,7 +141,26 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
   onOpenLooseTodoRecurrence,
 }) => {
   const todayStr = toLocalDateStr(new Date());
-  const [scopeMode, setScopeMode] = useState<ScopeMode>('day');
+  const [scopeMode, setScopeMode] = useState<ScopeMode>(() => {
+    try {
+      const saved = localStorage.getItem('kalendertodo-todolist-scope');
+      if (saved === 'day' || saved === 'multi' || saved === 'range' || saved === 'all') {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'day';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('kalendertodo-todolist-scope', scopeMode);
+    } catch {
+      // ignore
+    }
+  }, [scopeMode]);
+
   const [multiDaysCount, setMultiDaysCount] = useState<3 | 7 | 14>(7);
   const [rangeStart, setRangeStart] = useState<string>(selectedDate);
   const [rangeEnd, setRangeEnd] = useState<string>(() => addDays(selectedDate, 6));
@@ -843,7 +866,11 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              onOpenDay(row.dateStr, row.occurrenceKey || undefined)
+                              onOpenDay(
+                                row.dateStr,
+                                row.occurrenceKey || undefined,
+                                row.isLoose ? row.todo.id : undefined
+                              )
                             }
                             className="rounded-lg p-2 text-slate-400 hover:bg-slate-200/70 hover:text-slate-800"
                             title={
