@@ -307,26 +307,8 @@ export const WeekView: React.FC<WeekViewProps> = ({
     }, 1800);
   }, []);
 
-  const openDayTimerRef = useRef<number | null>(null);
-
-  const cancelOpenDayTimer = useCallback(() => {
-    if (openDayTimerRef.current) {
-      window.clearTimeout(openDayTimerRef.current);
-      openDayTimerRef.current = null;
-    }
-  }, []);
-
-  const scheduleOpenDay = (occ: EventOccurrence) => {
-    cancelOpenDayTimer();
-    openDayTimerRef.current = window.setTimeout(() => {
-      openDayTimerRef.current = null;
-      onOpenDay(occ.displayDate, occ.occurrenceKey);
-    }, 220);
-  };
-
   useEffect(() => {
     return () => {
-      if (openDayTimerRef.current) window.clearTimeout(openDayTimerRef.current);
       if (recentMoveTimerRef.current) window.clearTimeout(recentMoveTimerRef.current);
     };
   }, []);
@@ -342,15 +324,42 @@ export const WeekView: React.FC<WeekViewProps> = ({
     activated: boolean;
   } | null>(null);
   const createActiveRef = useRef(false);
+  const moveActiveRef = useRef(false);
+  const resizeActiveRef = useRef(false);
   const dragRef = useRef<DragInteraction | null>(null);
   dragRef.current = drag;
 
-  const pendingTouchEventTapRef = useRef<{
+  const pendingTouchMoveRef = useRef<{
     occ: EventOccurrence;
+    dayIndex: number;
     startClientX: number;
     startClientY: number;
-    moved: boolean;
+    durationMinutes: number;
+    offsetMinutes: number;
+    timerId: number;
+    activated: boolean;
   } | null>(null);
+
+  const suppressNextClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
+  const triggerSuppressNextClick = useCallback(() => {
+    suppressNextClickRef.current = true;
+    if (suppressClickTimerRef.current) {
+      window.clearTimeout(suppressClickTimerRef.current);
+    }
+    suppressClickTimerRef.current = window.setTimeout(() => {
+      suppressNextClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, 180);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (suppressClickTimerRef.current) {
+        window.clearTimeout(suppressClickTimerRef.current);
+      }
+    };
+  }, []);
 
   const initialScrollDoneRef = useRef(false);
 
@@ -584,13 +593,79 @@ export const WeekView: React.FC<WeekViewProps> = ({
       }
     };
 
-    const handlePointerMove = (e: PointerEvent) => {
-      if (pendingTouchEventTapRef.current) {
-        const dx = Math.abs(e.clientX - pendingTouchEventTapRef.current.startClientX);
-        const dy = Math.abs(e.clientY - pendingTouchEventTapRef.current.startClientY);
-        if (dx > 8 || dy > 8) {
-          pendingTouchEventTapRef.current.moved = true;
+    const finishMove = (moveState: Extract<DragInteraction, {mode: 'move'}>) => {
+      if (moveState.hasMoved) {
+        triggerSuppressNextClick();
+        const targetDate = displayedDates[moveState.currentDayIndex];
+        if (targetDate) {
+          const changedDate = targetDate !== moveState.occ.displayDate;
+          const changedTime = moveState.currentStartMinutes !== moveState.occ.startMinutes;
+          if (changedDate || changedTime) {
+            const newStartIso = dateAndTimeToIso(
+              targetDate,
+              minutesToTimeStr(moveState.currentStartMinutes)
+            );
+            const newEndIso = dateAndTimeToIso(
+              targetDate,
+              minutesToTimeStr(moveState.currentStartMinutes + moveState.durationMinutes)
+            );
+            onMoveOrResize(
+              moveState.occ.event,
+              moveState.occ.originalDate,
+              newStartIso,
+              newEndIso
+            );
+          }
         }
+      }
+      if (pendingTouchMoveRef.current) {
+        window.clearTimeout(pendingTouchMoveRef.current.timerId);
+        pendingTouchMoveRef.current = null;
+      }
+      moveActiveRef.current = false;
+      dragRef.current = null;
+      setPointerActive(false);
+      setDrag(null);
+    };
+
+    const finishResize = (resizeState: Extract<DragInteraction, {mode: 'resize'}>) => {
+      if (
+        resizeState.hasResized &&
+        resizeState.currentEndMinutes !== resizeState.occ.endMinutes
+      ) {
+        triggerSuppressNextClick();
+        const newStartIso = dateAndTimeToIso(
+          resizeState.occ.displayDate,
+          minutesToTimeStr(resizeState.occ.startMinutes)
+        );
+        const newEndIso = dateAndTimeToIso(
+          resizeState.occ.displayDate,
+          minutesToTimeStr(resizeState.currentEndMinutes)
+        );
+        onMoveOrResize(
+          resizeState.occ.event,
+          resizeState.occ.originalDate,
+          newStartIso,
+          newEndIso
+        );
+      }
+      resizeActiveRef.current = false;
+      dragRef.current = null;
+      setPointerActive(false);
+      setDrag(null);
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
+        const dx = Math.abs(e.clientX - pendingTouchMoveRef.current.startClientX);
+        const dy = Math.abs(e.clientY - pendingTouchMoveRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          window.clearTimeout(pendingTouchMoveRef.current.timerId);
+          pendingTouchMoveRef.current = null;
+          moveActiveRef.current = false;
+          setPointerActive(false);
+        }
+        return;
       }
 
       if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
@@ -660,16 +735,17 @@ export const WeekView: React.FC<WeekViewProps> = ({
           0,
           MINUTES_IN_DAY - activeDrag.durationMinutes
         );
-        setDrag((prev) =>
-          prev && prev.mode === 'move'
-            ? {
-                ...prev,
-                hasMoved: moved,
-                currentDayIndex: nextDay,
-                currentStartMinutes: nextStart,
-              }
-            : prev
-        );
+        setDrag((prev) => {
+          if (!prev || prev.mode !== 'move') return prev;
+          const next: DragInteraction = {
+            ...prev,
+            hasMoved: moved,
+            currentDayIndex: nextDay,
+            currentStartMinutes: nextStart,
+          };
+          dragRef.current = next;
+          return next;
+        });
       } else if (activeDrag.mode === 'resize') {
         const pointerMins = yToMinutes(e.clientX, e.clientY);
         const nextEnd = clampMinutes(
@@ -677,23 +753,32 @@ export const WeekView: React.FC<WeekViewProps> = ({
           activeDrag.occ.startMinutes + 15,
           MINUTES_IN_DAY
         );
-        setDrag((prev) =>
-          prev && prev.mode === 'resize'
-            ? {...prev, currentEndMinutes: nextEnd, hasResized: true}
-            : prev
-        );
+        setDrag((prev) => {
+          if (!prev || prev.mode !== 'resize') return prev;
+          const next: DragInteraction = {
+            ...prev,
+            currentEndMinutes: nextEnd,
+            hasResized: true,
+          };
+          dragRef.current = next;
+          return next;
+        });
       }
     };
 
     const handleTouchMove = (e: TouchEvent) => {
       const touch = e.touches[0];
       if (!touch) return;
-      if (pendingTouchEventTapRef.current) {
-        const dx = Math.abs(touch.clientX - pendingTouchEventTapRef.current.startClientX);
-        const dy = Math.abs(touch.clientY - pendingTouchEventTapRef.current.startClientY);
+      if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
+        const dx = Math.abs(touch.clientX - pendingTouchMoveRef.current.startClientX);
+        const dy = Math.abs(touch.clientY - pendingTouchMoveRef.current.startClientY);
         if (dx > 8 || dy > 8) {
-          pendingTouchEventTapRef.current.moved = true;
+          window.clearTimeout(pendingTouchMoveRef.current.timerId);
+          pendingTouchMoveRef.current = null;
+          moveActiveRef.current = false;
+          setPointerActive(false);
         }
+        return;
       }
       if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
         const dx = Math.abs(touch.clientX - pendingCreateRef.current.startClientX);
@@ -715,43 +800,90 @@ export const WeekView: React.FC<WeekViewProps> = ({
           dragRef.current = next;
           return next;
         });
+      } else if (moveActiveRef.current || dragRef.current?.mode === 'move') {
+        if (e.cancelable) e.preventDefault();
+        const currentMove = dragRef.current;
+        if (!currentMove || currentMove.mode !== 'move') return;
+        const nextDay = xToDayIndex(touch.clientX, touch.clientY);
+        const pointerMins = yToMinutes(touch.clientX, touch.clientY);
+        const nextStart = clampMinutes(
+          snapMinutes(pointerMins - currentMove.offsetMinutes),
+          0,
+          MINUTES_IN_DAY - currentMove.durationMinutes
+        );
+        setDrag((prev) => {
+          if (!prev || prev.mode !== 'move') return prev;
+          const next: DragInteraction = {
+            ...prev,
+            hasMoved: true,
+            currentDayIndex: nextDay,
+            currentStartMinutes: nextStart,
+          };
+          dragRef.current = next;
+          return next;
+        });
+      } else if (resizeActiveRef.current || dragRef.current?.mode === 'resize') {
+        if (e.cancelable) e.preventDefault();
+        const currentResize = dragRef.current;
+        if (!currentResize || currentResize.mode !== 'resize') return;
+        const pointerMins = yToMinutes(touch.clientX, touch.clientY);
+        const nextEnd = clampMinutes(
+          Math.max(currentResize.occ.startMinutes + 15, pointerMins),
+          currentResize.occ.startMinutes + 15,
+          MINUTES_IN_DAY
+        );
+        setDrag((prev) => {
+          if (!prev || prev.mode !== 'resize') return prev;
+          const next: DragInteraction = {
+            ...prev,
+            currentEndMinutes: nextEnd,
+            hasResized: true,
+          };
+          dragRef.current = next;
+          return next;
+        });
       }
     };
 
     const handlePointerCancel = (e?: Event) => {
-      if (e?.type === 'pointercancel' && createActiveRef.current) {
+      if (
+        e?.type === 'pointercancel' &&
+        (createActiveRef.current || moveActiveRef.current || resizeActiveRef.current)
+      ) {
         return;
       }
       if (pendingCreateRef.current) {
         window.clearTimeout(pendingCreateRef.current.timerId);
         pendingCreateRef.current = null;
       }
+      if (pendingTouchMoveRef.current) {
+        window.clearTimeout(pendingTouchMoveRef.current.timerId);
+        pendingTouchMoveRef.current = null;
+      }
       createActiveRef.current = false;
+      moveActiveRef.current = false;
+      resizeActiveRef.current = false;
       dragRef.current = null;
-      pendingTouchEventTapRef.current = null;
       setPointerActive(false);
       setDrag(null);
     };
 
     const handlePointerUp = () => {
-      if (pendingTouchEventTapRef.current) {
-        const tap = pendingTouchEventTapRef.current;
-        pendingTouchEventTapRef.current = null;
+      if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
+        window.clearTimeout(pendingTouchMoveRef.current.timerId);
+        pendingTouchMoveRef.current = null;
+        moveActiveRef.current = false;
         setPointerActive(false);
-        if (!tap.moved) {
-          scheduleOpenDay(tap.occ);
-        }
         return;
       }
 
       if (pendingCreateRef.current) {
-        const {activated, dateStr, timerId} = pendingCreateRef.current;
+        const {activated, timerId} = pendingCreateRef.current;
         window.clearTimeout(timerId);
         pendingCreateRef.current = null;
         setPointerActive(false);
         if (!activated) {
           createActiveRef.current = false;
-          onOpenDay(dateStr);
           return;
         }
       }
@@ -759,12 +891,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
       const activeDrag = dragRef.current || drag;
       if (!activeDrag) {
         createActiveRef.current = false;
+        moveActiveRef.current = false;
+        resizeActiveRef.current = false;
         setPointerActive(false);
         return;
       }
 
       if (activeDrag.mode === 'zoom') {
         dragRef.current = null;
+        setPointerActive(false);
         setDrag(null);
         return;
       }
@@ -772,41 +907,17 @@ export const WeekView: React.FC<WeekViewProps> = ({
       if (activeDrag.mode === 'create') {
         finishCreate(activeDrag);
         return;
-      } else if (activeDrag.mode === 'move') {
-        if (!activeDrag.hasMoved) {
-          scheduleOpenDay(activeDrag.occ);
-        } else {
-          const targetDate = displayedDates[activeDrag.currentDayIndex];
-          if (targetDate) {
-            const changedDate = targetDate !== activeDrag.occ.displayDate;
-            const changedTime = activeDrag.currentStartMinutes !== activeDrag.occ.startMinutes;
-            if (changedDate || changedTime) {
-              const newStartIso = dateAndTimeToIso(
-                targetDate,
-                minutesToTimeStr(activeDrag.currentStartMinutes)
-              );
-              const newEndIso = dateAndTimeToIso(
-                targetDate,
-                minutesToTimeStr(activeDrag.currentStartMinutes + activeDrag.durationMinutes)
-              );
-              onMoveOrResize(activeDrag.occ.event, activeDrag.occ.originalDate, newStartIso, newEndIso);
-            }
-          }
-        }
-      } else if (activeDrag.mode === 'resize') {
-        if (activeDrag.hasResized && activeDrag.currentEndMinutes !== activeDrag.occ.endMinutes) {
-          const newStartIso = dateAndTimeToIso(
-            activeDrag.occ.displayDate,
-            minutesToTimeStr(activeDrag.occ.startMinutes)
-          );
-          const newEndIso = dateAndTimeToIso(
-            activeDrag.occ.displayDate,
-            minutesToTimeStr(activeDrag.currentEndMinutes)
-          );
-          onMoveOrResize(activeDrag.occ.event, activeDrag.occ.originalDate, newStartIso, newEndIso);
-        }
+      }
+      if (activeDrag.mode === 'move') {
+        finishMove(activeDrag);
+        return;
+      }
+      if (activeDrag.mode === 'resize') {
+        finishResize(activeDrag);
+        return;
       }
       dragRef.current = null;
+      setPointerActive(false);
       setDrag(null);
     };
 
@@ -817,8 +928,18 @@ export const WeekView: React.FC<WeekViewProps> = ({
         setPointerActive(false);
         return;
       }
+      if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
+        window.clearTimeout(pendingTouchMoveRef.current.timerId);
+        pendingTouchMoveRef.current = null;
+        setPointerActive(false);
+        return;
+      }
       if (createActiveRef.current && dragRef.current?.mode === 'create') {
         finishCreate(dragRef.current);
+      } else if (moveActiveRef.current && dragRef.current?.mode === 'move') {
+        finishMove(dragRef.current);
+      } else if (resizeActiveRef.current && dragRef.current?.mode === 'resize') {
+        finishResize(dragRef.current);
       }
     };
 
@@ -996,18 +1117,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
           return (
             <div
               key={dateStr}
-              onClick={(e) => {
-                if ((e.target as HTMLElement).closest('button, [data-week-popover="true"]')) {
-                  return;
-                }
-                onOpenDay(dateStr);
-              }}
-              className="relative flex cursor-pointer items-center justify-between gap-1 border-r border-slate-200/80 px-1.5 py-1.5 transition-colors hover:bg-slate-100/70 last:border-r-0 sm:px-2 sm:py-2"
+              className="relative flex items-center justify-between gap-1 border-r border-slate-200/80 px-1.5 py-1.5 last:border-r-0 sm:px-2 sm:py-2"
             >
               <button
                 type="button"
                 onClick={() => onOpenDay(dateStr)}
-                className="flex min-w-0 items-baseline gap-1 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-slate-200/60"
+                className="flex min-w-0 cursor-pointer items-baseline gap-1 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-slate-200/60"
                 title="Tagesansicht öffnen"
               >
                 <span
@@ -1300,13 +1415,20 @@ export const WeekView: React.FC<WeekViewProps> = ({
       <div
         ref={scrollContainerRef}
         className={`relative flex-1 overflow-y-auto overflow-x-hidden ${
-          drag?.mode === 'create' ? 'touch-none' : 'touch-pan-y'
+          drag?.mode === 'create' || drag?.mode === 'move' || drag?.mode === 'resize'
+            ? 'touch-none'
+            : 'touch-pan-y'
         }`}
       >
         <div
           ref={gridBodyRef}
           onContextMenu={(e) => {
-            if (createActiveRef.current || pendingCreateRef.current) {
+            if (
+              createActiveRef.current ||
+              pendingCreateRef.current ||
+              moveActiveRef.current ||
+              pendingTouchMoveRef.current
+            ) {
               e.preventDefault();
             }
           }}
@@ -1359,7 +1481,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
             return (
               <div
                 key={dateStr}
-                className={`relative cursor-pointer border-r border-slate-200/80 last:border-r-0 ${
+                className={`relative border-r border-slate-200/80 last:border-r-0 ${
                   isToday ? 'bg-blue-50/20' : ''
                 }`}
                 onPointerDown={(e) => {
@@ -1490,7 +1612,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   );
                   const isCompact = heightPx < 38;
 
-                  const theme = computeEventTheme(occ.colorHex);
+                  const theme = computeEventTheme(occ.colorHex, occ.sameColorOverlapDepth);
                   const cardSurfaceBg = occ.isCancelled ? '#F1F5F9' : theme.surfaceBg;
                   const cardSurfaceBorder = occ.isCancelled ? '#CBD5E1' : theme.surfaceBorder;
                   const cardSurfaceText = occ.isCancelled ? '#64748B' : theme.surfaceText;
@@ -1582,9 +1704,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         zIndex: hasAnyPopoverForThis ? 40 : 10 + occ.layoutZOffset,
                       }}
                     >
-                      {/* Main Event Card — Inline Title/Time/Category double-click + Paperclip/Repeat/Delete/+Sub */}
+                      {/* Main Event Card — Single-click Title/Time/Category + Drag-to-move + Paperclip/Repeat/Delete/+Sub */}
                       <div
-                        className={`relative flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-lg border shadow-xs transition-shadow hover:shadow-md ${
+                        className={`relative flex h-full w-full cursor-grab flex-col overflow-hidden rounded-lg border shadow-xs transition-shadow hover:shadow-md active:cursor-grabbing ${
                           isCompact ? 'justify-center px-1.5 py-0 sm:px-2' : 'px-1.5 py-0.5 sm:px-2 sm:py-1'
                         }`}
                         style={{
@@ -1599,31 +1721,70 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           }
                           e.stopPropagation();
 
-                          // On touch: don't intercept scroll; wait for stationary tap on pointerup
+                          const pointerMins = yToMinutes(e.clientX, e.clientY);
+                          const durationMinutes = occ.endMinutes - occ.startMinutes;
+                          const offsetMinutes = Math.max(0, pointerMins - occ.startMinutes);
+
+                          // On touch: short hold (~260ms) enters move mode without blocking page scroll on swipe
                           if (e.pointerType === 'touch') {
-                            pendingTouchEventTapRef.current = {
+                            const startClientX = e.clientX;
+                            const startClientY = e.clientY;
+                            const timerId = window.setTimeout(() => {
+                              if (
+                                pendingTouchMoveRef.current &&
+                                !pendingTouchMoveRef.current.activated
+                              ) {
+                                pendingTouchMoveRef.current.activated = true;
+                                moveActiveRef.current = true;
+                                try {
+                                  navigator.vibrate?.(15);
+                                } catch {
+                                  // ignore
+                                }
+                                const nextDrag: DragInteraction = {
+                                  mode: 'move',
+                                  occ,
+                                  startClientX,
+                                  startClientY,
+                                  originDayIndex: dayIndex,
+                                  durationMinutes,
+                                  offsetMinutes,
+                                  currentDayIndex: dayIndex,
+                                  currentStartMinutes: occ.startMinutes,
+                                  hasMoved: true,
+                                };
+                                dragRef.current = nextDrag;
+                                setDrag(nextDrag);
+                              }
+                            }, 260);
+                            pendingTouchMoveRef.current = {
                               occ,
-                              startClientX: e.clientX,
-                              startClientY: e.clientY,
-                              moved: false,
+                              dayIndex,
+                              startClientX,
+                              startClientY,
+                              durationMinutes,
+                              offsetMinutes,
+                              timerId,
+                              activated: false,
                             };
                             setPointerActive(true);
                             return;
                           }
 
-                          const pointerMins = yToMinutes(e.clientX, e.clientY);
-                          setDrag({
+                          const nextDrag: DragInteraction = {
                             mode: 'move',
                             occ,
                             startClientX: e.clientX,
                             startClientY: e.clientY,
                             originDayIndex: dayIndex,
-                            durationMinutes: occ.endMinutes - occ.startMinutes,
-                            offsetMinutes: Math.max(0, pointerMins - occ.startMinutes),
+                            durationMinutes,
+                            offsetMinutes,
                             currentDayIndex: dayIndex,
                             currentStartMinutes: occ.startMinutes,
                             hasMoved: false,
-                          });
+                          };
+                          dragRef.current = nextDrag;
+                          setDrag(nextDrag);
                         }}
                       >
                         {/* Row 1: Category dot (compact) + inline editable Title + meta + direct buttons */}
@@ -1632,17 +1793,23 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             {isCompact && (
                               <span
                                 data-week-popover-trigger="true"
-                                onDoubleClick={(e) => {
+                                onClick={(e) => {
+                                  if (suppressNextClickRef.current) return;
                                   e.stopPropagation();
-                                  cancelOpenDayTimer();
+                                  setPopout(null);
+                                  setQuickAdd(null);
+                                  setSubQuickAdd(null);
+                                  setOpenLooseDay(null);
+                                  setAssignPickerTodoId(null);
+                                  setEditingTimeOccKey(null);
                                   setEditingCatOccKey(
                                     isEditingCat ? null : occ.occurrenceKey
                                   );
                                   setShowInlineColorWheel(false);
                                 }}
-                                className="h-2 w-2 shrink-0 self-center rounded-full border border-white/50"
+                                className="h-2.5 w-2.5 shrink-0 cursor-pointer self-center rounded-full border border-white/50"
                                 style={{backgroundColor: occ.colorHex}}
-                                title="Doppelklick: Kategorie / Farbe ändern"
+                                title="Klicken: Kategorie / Farbe ändern"
                               />
                             )}
                             {isEditingTitle ? (
@@ -1666,17 +1833,24 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               />
                             ) : (
                               <span
-                                onDoubleClick={(e) => {
+                                onClick={(e) => {
+                                  if (suppressNextClickRef.current) return;
                                   e.stopPropagation();
-                                  cancelOpenDayTimer();
+                                  setPopout(null);
+                                  setQuickAdd(null);
+                                  setSubQuickAdd(null);
+                                  setOpenLooseDay(null);
+                                  setAssignPickerTodoId(null);
+                                  setEditingTimeOccKey(null);
+                                  setEditingCatOccKey(null);
                                   setEditingTitleVal(occ.title);
                                   setEditingTitleOccKey(occ.occurrenceKey);
                                 }}
-                                className={`text-[11px] font-semibold leading-tight sm:text-xs ${
+                                className={`cursor-text text-[11px] font-semibold leading-tight sm:text-xs ${
                                   occ.isCancelled ? 'line-through' : ''
                                 } ${!isCompact && heightPx >= 46 ? 'line-clamp-2' : 'truncate'}`}
                                 style={{flex: '0 1 auto', minWidth: 0}}
-                                title="Doppelklick: Titel bearbeiten"
+                                title="Klicken: Titel bearbeiten"
                               >
                                 {occ.title}
                               </span>
@@ -1686,9 +1860,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               <>
                                 <span
                                   data-week-popover-trigger="true"
-                                  onDoubleClick={(e) => {
+                                  onClick={(e) => {
+                                    if (suppressNextClickRef.current) return;
                                     e.stopPropagation();
-                                    cancelOpenDayTimer();
+                                    setPopout(null);
+                                    setQuickAdd(null);
+                                    setSubQuickAdd(null);
+                                    setOpenLooseDay(null);
+                                    setAssignPickerTodoId(null);
+                                    setEditingCatOccKey(null);
                                     setEditingStartVal(minutesToTimeStr(occ.startMinutes));
                                     setEditingEndVal(
                                       minutesToTimeStr(occ.endMinutes) === '24:00'
@@ -1697,13 +1877,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                     );
                                     setEditingTimeOccKey(occ.occurrenceKey);
                                   }}
-                                  className="font-mono-tabular truncate text-[9px] leading-none sm:text-[10px]"
+                                  className="font-mono-tabular cursor-pointer truncate rounded px-0.5 text-[9px] leading-none hover:bg-black/10 sm:text-[10px]"
                                   style={{
                                     color: cardMutedText,
                                     flex: '0 1000 auto',
                                     minWidth: 0,
                                   }}
-                                  title="Doppelklick: Uhrzeit ändern"
+                                  title="Klicken: Uhrzeit ändern"
                                 >
                                   {minutesToTimeStr(occ.startMinutes)}–
                                   {minutesToTimeStr(effectiveEndMinutes)}
@@ -1771,11 +1951,6 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               aria-label="Anhänge & Links"
                             >
                               <Paperclip className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                              {occ.attachments.length > 0 && (
-                                <span className="font-mono-tabular ml-0.5 text-[8px] font-bold">
-                                  {occ.attachments.length}
-                                </span>
-                              )}
                             </button>
                             <button
                               type="button"
@@ -1817,9 +1992,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             <div className="flex min-w-0 items-center gap-1 truncate">
                               <span
                                 data-week-popover-trigger="true"
-                                onDoubleClick={(e) => {
+                                onClick={(e) => {
+                                  if (suppressNextClickRef.current) return;
                                   e.stopPropagation();
-                                  cancelOpenDayTimer();
+                                  setPopout(null);
+                                  setQuickAdd(null);
+                                  setSubQuickAdd(null);
+                                  setOpenLooseDay(null);
+                                  setAssignPickerTodoId(null);
+                                  setEditingCatOccKey(null);
                                   setEditingStartVal(minutesToTimeStr(occ.startMinutes));
                                   setEditingEndVal(
                                     minutesToTimeStr(occ.endMinutes) === '24:00'
@@ -1828,24 +2009,30 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   );
                                   setEditingTimeOccKey(occ.occurrenceKey);
                                 }}
-                                className="font-mono-tabular cursor-text rounded hover:bg-black/10"
-                                title="Doppelklick: Uhrzeit ändern"
+                                className="font-mono-tabular cursor-pointer rounded hover:bg-black/10"
+                                title="Klicken: Uhrzeit ändern"
                               >
                                 {minutesToTimeStr(occ.startMinutes)}–
                                 {minutesToTimeStr(effectiveEndMinutes)}
                               </span>
                               <span
                                 data-week-popover-trigger="true"
-                                onDoubleClick={(e) => {
+                                onClick={(e) => {
+                                  if (suppressNextClickRef.current) return;
                                   e.stopPropagation();
-                                  cancelOpenDayTimer();
+                                  setPopout(null);
+                                  setQuickAdd(null);
+                                  setSubQuickAdd(null);
+                                  setOpenLooseDay(null);
+                                  setAssignPickerTodoId(null);
+                                  setEditingTimeOccKey(null);
                                   setEditingCatOccKey(
                                     isEditingCat ? null : occ.occurrenceKey
                                   );
                                   setShowInlineColorWheel(false);
                                 }}
                                 className="inline-flex cursor-pointer items-center gap-0.5 rounded px-0.5 hover:bg-black/10"
-                                title="Doppelklick: Kategorie / Farbe ändern"
+                                title="Klicken: Kategorie / Farbe ändern"
                               >
                                 <span
                                   className="h-1.5 w-1.5 shrink-0 rounded-full border border-white/40"
@@ -2003,12 +2190,17 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           data-no-drag="true"
                           onPointerDown={(e) => {
                             e.stopPropagation();
-                            setDrag({
+                            const nextDrag: DragInteraction = {
                               mode: 'resize',
                               occ,
                               currentEndMinutes: occ.endMinutes,
                               hasResized: false,
-                            });
+                            };
+                            dragRef.current = nextDrag;
+                            setDrag(nextDrag);
+                            if (e.pointerType === 'touch') {
+                              resizeActiveRef.current = true;
+                            }
                           }}
                           className="absolute bottom-0 left-0 right-0 h-2.5 touch-none cursor-ns-resize opacity-0 transition-opacity group-hover:opacity-100"
                           title="Länge anpassen"
@@ -2110,15 +2302,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         </button>
                       </div>
 
-                      {/* Inline Time Editor (double-click on time, analog clock, auto-saves) */}
+                      {/* Inline Time Editor (single-click on time, analog clock, auto-saves) */}
                       {isEditingTime && (
                         <div
                           data-no-drag="true"
                           data-week-popover="true"
                           onClick={(e) => e.stopPropagation()}
-                          className={`absolute top-full z-50 mt-1 flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-900 shadow-2xl ${
-                            popoutLeftSide ? 'right-0' : 'left-0'
-                          }`}
+                          className={`absolute z-50 flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-900 shadow-2xl ${
+                            topPx + 240 > 24 * hourHeight ? 'bottom-full mb-1' : 'top-full mt-1'
+                          } ${popoutLeftSide ? 'right-0' : 'left-0'}`}
                         >
                           <ClockTimePicker
                             compact
@@ -2164,15 +2356,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         </div>
                       )}
 
-                      {/* Inline Category & Color Picker (double-click on category) */}
+                      {/* Inline Category & Color Picker (single-click on category) */}
                       {isEditingCat && (
                         <div
                           data-no-drag="true"
                           data-week-popover="true"
                           onClick={(e) => e.stopPropagation()}
-                          className={`absolute top-full z-50 mt-1 w-56 rounded-xl border border-slate-200 bg-white p-2.5 text-xs text-slate-900 shadow-2xl ${
-                            popoutLeftSide ? 'right-0' : 'left-0'
-                          }`}
+                          className={`absolute z-50 w-56 rounded-xl border border-slate-200 bg-white p-2.5 text-xs text-slate-900 shadow-2xl ${
+                            topPx + 260 > 24 * hourHeight ? 'bottom-full mb-1' : 'top-full mt-1'
+                          } ${popoutLeftSide ? 'right-0' : 'left-0'}`}
                         >
                           <div className="mb-1.5 flex items-center justify-between">
                             <span className="text-[11px] font-semibold text-slate-600">

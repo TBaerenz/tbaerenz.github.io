@@ -224,6 +224,24 @@ export function assignOverlapLayout(occurrences: EventOccurrence[]): EventOccurr
       }
     }
     flushCluster();
+
+    // Compute foreground lightness depth for overlapping events that share the exact same color
+    const sortedByZ = [...dayItems].sort((a, b) => a.layoutZOffset - b.layoutZOffset);
+    for (const item of sortedByZ) {
+      const itemColor = item.colorHex.trim().toUpperCase();
+      let maxBehindDepth = -1;
+      for (const other of sortedByZ) {
+        if (other.layoutZOffset >= item.layoutZOffset) break;
+        if (
+          other.startMinutes < item.endMinutes &&
+          item.startMinutes < other.endMinutes &&
+          other.colorHex.trim().toUpperCase() === itemColor
+        ) {
+          maxBehindDepth = Math.max(maxBehindDepth, other.sameColorOverlapDepth);
+        }
+      }
+      item.sameColorOverlapDepth = maxBehindDepth + 1;
+    }
   }
 
   return result;
@@ -379,6 +397,7 @@ export function expandEventsForDates(
         layoutLeftPct: 0,
         layoutWidthPct: 100,
         layoutZOffset: 0,
+        sameColorOverlapDepth: 0,
       });
     }
   }

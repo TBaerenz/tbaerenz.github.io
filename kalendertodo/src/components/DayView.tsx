@@ -286,9 +286,25 @@ export const DayView: React.FC<DayViewProps> = ({
     }, 1800);
   }, []);
 
+  const suppressNextEventClickRef = useRef(false);
+  const suppressEventClickTimerRef = useRef<number | null>(null);
+  const triggerSuppressEventClick = useCallback(() => {
+    suppressNextEventClickRef.current = true;
+    if (suppressEventClickTimerRef.current) {
+      window.clearTimeout(suppressEventClickTimerRef.current);
+    }
+    suppressEventClickTimerRef.current = window.setTimeout(() => {
+      suppressNextEventClickRef.current = false;
+      suppressEventClickTimerRef.current = null;
+    }, 180);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (recentMoveTimerRef.current) window.clearTimeout(recentMoveTimerRef.current);
+      if (suppressEventClickTimerRef.current) {
+        window.clearTimeout(suppressEventClickTimerRef.current);
+      }
     };
   }, []);
 
@@ -318,6 +334,15 @@ export const DayView: React.FC<DayViewProps> = ({
     startMinutes: number;
     currentMinutes: number;
   } | null>(null);
+  const [moveDrag, setMoveDrag] = useState<{
+    occ: EventOccurrence;
+    startClientX: number;
+    startClientY: number;
+    durationMinutes: number;
+    offsetMinutes: number;
+    currentStartMinutes: number;
+    hasMoved: boolean;
+  } | null>(null);
   const [resizeDrag, setResizeDrag] = useState<{
     occ: EventOccurrence;
     endMinutes: number;
@@ -337,9 +362,24 @@ export const DayView: React.FC<DayViewProps> = ({
     timerId: number;
     activated: boolean;
   } | null>(null);
+  const pendingTouchMoveRef = useRef<{
+    occ: EventOccurrence;
+    startClientX: number;
+    startClientY: number;
+    durationMinutes: number;
+    offsetMinutes: number;
+    timerId: number;
+    activated: boolean;
+  } | null>(null);
   const createActiveRef = useRef(false);
+  const moveActiveRef = useRef(false);
+  const resizeActiveRef = useRef(false);
   const createDragRef = useRef<{startMinutes: number; currentMinutes: number} | null>(null);
   createDragRef.current = createDrag;
+  const moveDragRef = useRef(moveDrag);
+  moveDragRef.current = moveDrag;
+  const resizeDragRef = useRef(resizeDrag);
+  resizeDragRef.current = resizeDrag;
 
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const timelineLeftRef = useRef<HTMLDivElement | null>(null);
@@ -729,6 +769,54 @@ export const DayView: React.FC<DayViewProps> = ({
       );
     };
 
+    const finishMoveDrag = (draft: NonNullable<typeof moveDragRef.current>) => {
+      if (draft.hasMoved) {
+        triggerSuppressEventClick();
+        if (draft.currentStartMinutes !== draft.occ.startMinutes) {
+          onMoveOrResize(
+            draft.occ.event,
+            draft.occ.originalDate,
+            dateAndTimeToIso(
+              draft.occ.displayDate,
+              minutesToTimeStr(draft.currentStartMinutes)
+            ),
+            dateAndTimeToIso(
+              draft.occ.displayDate,
+              minutesToTimeStr(draft.currentStartMinutes + draft.durationMinutes)
+            )
+          );
+        }
+      }
+      if (pendingTouchMoveRef.current) {
+        window.clearTimeout(pendingTouchMoveRef.current.timerId);
+        pendingTouchMoveRef.current = null;
+      }
+      moveActiveRef.current = false;
+      moveDragRef.current = null;
+      setMoveDrag(null);
+    };
+
+    const finishResizeDrag = (draft: NonNullable<typeof resizeDragRef.current>) => {
+      if (draft.endMinutes !== draft.occ.endMinutes) {
+        triggerSuppressEventClick();
+        onMoveOrResize(
+          draft.occ.event,
+          draft.occ.originalDate,
+          dateAndTimeToIso(
+            draft.occ.displayDate,
+            minutesToTimeStr(draft.occ.startMinutes)
+          ),
+          dateAndTimeToIso(
+            draft.occ.displayDate,
+            minutesToTimeStr(draft.endMinutes)
+          )
+        );
+      }
+      resizeActiveRef.current = false;
+      resizeDragRef.current = null;
+      setResizeDrag(null);
+    };
+
     const onMove = (e: PointerEvent) => {
       if (rulerZoom) {
         const dy = e.clientY - rulerZoom.startClientY;
@@ -743,6 +831,17 @@ export const DayView: React.FC<DayViewProps> = ({
             0,
             rulerZoom.anchorHour * nextHeight - rulerZoom.pointerOffsetInScroller
           );
+        }
+        return;
+      }
+
+      if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
+        const dx = Math.abs(e.clientX - pendingTouchMoveRef.current.startClientX);
+        const dy = Math.abs(e.clientY - pendingTouchMoveRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          window.clearTimeout(pendingTouchMoveRef.current.timerId);
+          pendingTouchMoveRef.current = null;
+          moveActiveRef.current = false;
         }
         return;
       }
@@ -770,7 +869,7 @@ export const DayView: React.FC<DayViewProps> = ({
         return;
       }
 
-      if (createActiveRef.current || createDrag) {
+      if (createActiveRef.current || createDragRef.current) {
         const nextMins = yToMinutes(e.clientY);
         setCreateDrag((prev) => {
           if (!prev) return null;
@@ -778,19 +877,55 @@ export const DayView: React.FC<DayViewProps> = ({
           createDragRef.current = next;
           return next;
         });
-      } else if (resizeDrag) {
+      } else if (moveDragRef.current) {
+        const activeMove = moveDragRef.current;
+        const dx = Math.abs(e.clientX - activeMove.startClientX);
+        const dy = Math.abs(e.clientY - activeMove.startClientY);
+        const moved = activeMove.hasMoved || dx > 5 || dy > 5;
+        const nextStart = clampMinutes(
+          snapMinutes(yToMinutes(e.clientY) - activeMove.offsetMinutes),
+          0,
+          MINUTES_IN_DAY - activeMove.durationMinutes
+        );
+        setMoveDrag((prev) => {
+          if (!prev) return null;
+          const next = {
+            ...prev,
+            hasMoved: moved,
+            currentStartMinutes: nextStart,
+          };
+          moveDragRef.current = next;
+          return next;
+        });
+      } else if (resizeDragRef.current) {
+        const activeResize = resizeDragRef.current;
         const nextEnd = clampMinutes(
-          Math.max(resizeDrag.occ.startMinutes + 15, yToMinutes(e.clientY)),
-          resizeDrag.occ.startMinutes + 15,
+          Math.max(activeResize.occ.startMinutes + 15, yToMinutes(e.clientY)),
+          activeResize.occ.startMinutes + 15,
           MINUTES_IN_DAY
         );
-        setResizeDrag((prev) => (prev ? {...prev, endMinutes: nextEnd} : null));
+        setResizeDrag((prev) => {
+          if (!prev) return null;
+          const next = {...prev, endMinutes: nextEnd};
+          resizeDragRef.current = next;
+          return next;
+        });
       }
     };
 
     const onTouchMove = (e: TouchEvent) => {
       const touch = e.touches[0];
       if (!touch) return;
+      if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
+        const dx = Math.abs(touch.clientX - pendingTouchMoveRef.current.startClientX);
+        const dy = Math.abs(touch.clientY - pendingTouchMoveRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          window.clearTimeout(pendingTouchMoveRef.current.timerId);
+          pendingTouchMoveRef.current = null;
+          moveActiveRef.current = false;
+        }
+        return;
+      }
       if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
         const dx = Math.abs(touch.clientX - pendingCreateRef.current.startClientX);
         const dy = Math.abs(touch.clientY - pendingCreateRef.current.startClientY);
@@ -810,21 +945,67 @@ export const DayView: React.FC<DayViewProps> = ({
           createDragRef.current = next;
           return next;
         });
+      } else if (moveActiveRef.current || moveDragRef.current) {
+        if (e.cancelable) e.preventDefault();
+        const activeMove = moveDragRef.current;
+        if (!activeMove) return;
+        const nextStart = clampMinutes(
+          snapMinutes(yToMinutes(touch.clientY) - activeMove.offsetMinutes),
+          0,
+          MINUTES_IN_DAY - activeMove.durationMinutes
+        );
+        setMoveDrag((prev) => {
+          if (!prev) return null;
+          const next = {
+            ...prev,
+            hasMoved: true,
+            currentStartMinutes: nextStart,
+          };
+          moveDragRef.current = next;
+          return next;
+        });
+      } else if (resizeActiveRef.current || resizeDragRef.current) {
+        if (e.cancelable) e.preventDefault();
+        const activeResize = resizeDragRef.current;
+        if (!activeResize) return;
+        const nextEnd = clampMinutes(
+          Math.max(activeResize.occ.startMinutes + 15, yToMinutes(touch.clientY)),
+          activeResize.occ.startMinutes + 15,
+          MINUTES_IN_DAY
+        );
+        setResizeDrag((prev) => {
+          if (!prev) return null;
+          const next = {...prev, endMinutes: nextEnd};
+          resizeDragRef.current = next;
+          return next;
+        });
       }
     };
 
     const onCancel = (e?: Event) => {
-      // Once mobile hold-to-create is active, ignore synthetic pointercancel from touch scroll latch
-      if (e?.type === 'pointercancel' && createActiveRef.current) {
+      // Once mobile hold-to-create/move/resize is active, ignore synthetic pointercancel from touch scroll latch
+      if (
+        e?.type === 'pointercancel' &&
+        (createActiveRef.current || moveActiveRef.current || resizeActiveRef.current)
+      ) {
         return;
       }
       if (pendingCreateRef.current) {
         window.clearTimeout(pendingCreateRef.current.timerId);
         pendingCreateRef.current = null;
       }
+      if (pendingTouchMoveRef.current) {
+        window.clearTimeout(pendingTouchMoveRef.current.timerId);
+        pendingTouchMoveRef.current = null;
+      }
       createActiveRef.current = false;
+      moveActiveRef.current = false;
+      resizeActiveRef.current = false;
       createDragRef.current = null;
+      moveDragRef.current = null;
+      resizeDragRef.current = null;
       setCreateDrag(null);
+      setMoveDrag(null);
       setResizeDrag(null);
       setRulerZoom(null);
     };
@@ -832,6 +1013,13 @@ export const DayView: React.FC<DayViewProps> = ({
     const onUp = () => {
       if (rulerZoom) {
         setRulerZoom(null);
+        return;
+      }
+
+      if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
+        window.clearTimeout(pendingTouchMoveRef.current.timerId);
+        pendingTouchMoveRef.current = null;
+        moveActiveRef.current = false;
         return;
       }
 
@@ -849,22 +1037,10 @@ export const DayView: React.FC<DayViewProps> = ({
       const activeDraft = createDragRef.current || createDrag;
       if (activeDraft) {
         finishCreateDrag(activeDraft);
-      } else if (resizeDrag) {
-        if (resizeDrag.endMinutes !== resizeDrag.occ.endMinutes) {
-          onMoveOrResize(
-            resizeDrag.occ.event,
-            resizeDrag.occ.originalDate,
-            dateAndTimeToIso(
-              resizeDrag.occ.displayDate,
-              minutesToTimeStr(resizeDrag.occ.startMinutes)
-            ),
-            dateAndTimeToIso(
-              resizeDrag.occ.displayDate,
-              minutesToTimeStr(resizeDrag.endMinutes)
-            )
-          );
-        }
-        setResizeDrag(null);
+      } else if (moveDragRef.current) {
+        finishMoveDrag(moveDragRef.current);
+      } else if (resizeDragRef.current) {
+        finishResizeDrag(resizeDragRef.current);
       }
     };
 
@@ -874,8 +1050,17 @@ export const DayView: React.FC<DayViewProps> = ({
         pendingCreateRef.current = null;
         return;
       }
+      if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
+        window.clearTimeout(pendingTouchMoveRef.current.timerId);
+        pendingTouchMoveRef.current = null;
+        return;
+      }
       if (createActiveRef.current && createDragRef.current) {
         finishCreateDrag(createDragRef.current);
+      } else if (moveActiveRef.current && moveDragRef.current) {
+        finishMoveDrag(moveDragRef.current);
+      } else if (resizeActiveRef.current && resizeDragRef.current) {
+        finishResizeDrag(resizeDragRef.current);
       }
     };
 
@@ -896,12 +1081,12 @@ export const DayView: React.FC<DayViewProps> = ({
   }, [
     rulerZoom,
     createDrag,
-    resizeDrag,
     selectedDate,
     yToMinutes,
     onCreateEventAt,
     onMoveOrResize,
     onFocusOccurrence,
+    triggerSuppressEventClick,
   ]);
 
   const toggleDoneGroup = (occurrenceKey: string) => {
@@ -1461,7 +1646,7 @@ export const DayView: React.FC<DayViewProps> = ({
         <div
           ref={timelineScrollRef}
           className={`overflow-y-auto overflow-x-hidden bg-transparent ${
-            createDrag ? 'touch-none' : 'touch-pan-y'
+            createDrag || moveDrag || resizeDrag ? 'touch-none' : 'touch-pan-y'
           } ${isSplitLayout ? 'w-[54%] border-r border-slate-200 lg:w-[56%]' : 'w-full'}`}
         >
           <div
@@ -1469,7 +1654,12 @@ export const DayView: React.FC<DayViewProps> = ({
             className="relative grid select-none grid-cols-[54px_minmax(0,1fr)]"
             style={{height: 24 * hourHeight}}
             onContextMenu={(e) => {
-              if (createActiveRef.current || pendingCreateRef.current) {
+              if (
+                createActiveRef.current ||
+                pendingCreateRef.current ||
+                moveActiveRef.current ||
+                pendingTouchMoveRef.current
+              ) {
                 e.preventDefault();
               }
             }}
@@ -1613,7 +1803,31 @@ export const DayView: React.FC<DayViewProps> = ({
                 </div>
               )}
 
+              {/* Drag-to-Move Ghost Indicator */}
+              {moveDrag && moveDrag.hasMoved && (
+                <div
+                  className="pointer-events-none absolute left-2 right-6 z-40 rounded-xl border-2 border-dashed border-slate-900 bg-slate-900/10 px-3 py-1.5"
+                  style={{
+                    top: (moveDrag.currentStartMinutes / 60) * hourHeight,
+                    height: Math.max(
+                      24,
+                      (moveDrag.durationMinutes / 60) * hourHeight
+                    ),
+                  }}
+                >
+                  <span className="font-mono-tabular text-xs font-semibold text-slate-900">
+                    {minutesToTimeStr(moveDrag.currentStartMinutes)} –{' '}
+                    {minutesToTimeStr(
+                      moveDrag.currentStartMinutes + moveDrag.durationMinutes
+                    )}
+                  </span>
+                </div>
+              )}
+
               {dayOccurrences.map((occ) => {
+                const isBeingMoved =
+                  moveDrag?.hasMoved &&
+                  moveDrag.occ.occurrenceKey === occ.occurrenceKey;
                 const isResizing = resizeDrag?.occ.occurrenceKey === occ.occurrenceKey;
                 const endMins = isResizing ? resizeDrag.endMinutes : occ.endMinutes;
                 const topPx = (occ.startMinutes / 60) * hourHeight;
@@ -1622,7 +1836,7 @@ export const DayView: React.FC<DayViewProps> = ({
                   ((endMins - occ.startMinutes) / 60) * hourHeight
                 );
                 const isCompact = heightPx < 42;
-                const theme = computeEventTheme(occ.colorHex);
+                const theme = computeEventTheme(occ.colorHex, occ.sameColorOverlapDepth);
                 const cardSurfaceBg = occ.isCancelled ? '#F1F5F9' : theme.surfaceBg;
                 const cardSurfaceBorder = occ.isCancelled ? '#CBD5E1' : theme.surfaceBorder;
                 const cardSurfaceText = occ.isCancelled ? '#64748B' : theme.surfaceText;
@@ -1812,7 +2026,7 @@ export const DayView: React.FC<DayViewProps> = ({
                       isFocused ? 'rounded-xl ring-2 ring-slate-900 ring-offset-2' : ''
                     } ${
                       isEventDropTarget ? 'rounded-xl ring-2 ring-blue-600 ring-offset-2' : ''
-                    } ${occ.isCancelled ? 'opacity-70' : isDimmed ? 'opacity-55' : ''}`}
+                    } ${isBeingMoved ? 'opacity-35' : occ.isCancelled ? 'opacity-70' : isDimmed ? 'opacity-55' : ''}`}
                     style={{
                       top: topPx,
                       height: heightPx,
@@ -1822,7 +2036,75 @@ export const DayView: React.FC<DayViewProps> = ({
                     }}
                   >
                     <div
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        if (
+                          (e.target as HTMLElement).closest(
+                            'button, input, form, [data-day-popover="true"], [data-no-drag="true"]'
+                          )
+                        ) {
+                          return;
+                        }
+                        e.stopPropagation();
+
+                        const pointerMins = yToMinutes(e.clientY);
+                        const durationMinutes = occ.endMinutes - occ.startMinutes;
+                        const offsetMinutes = Math.max(0, pointerMins - occ.startMinutes);
+
+                        if (e.pointerType === 'touch') {
+                          const startClientX = e.clientX;
+                          const startClientY = e.clientY;
+                          const timerId = window.setTimeout(() => {
+                            if (
+                              pendingTouchMoveRef.current &&
+                              !pendingTouchMoveRef.current.activated
+                            ) {
+                              pendingTouchMoveRef.current.activated = true;
+                              moveActiveRef.current = true;
+                              try {
+                                navigator.vibrate?.(15);
+                              } catch {
+                                // ignore
+                              }
+                              const nextMove = {
+                                occ,
+                                startClientX,
+                                startClientY,
+                                durationMinutes,
+                                offsetMinutes,
+                                currentStartMinutes: occ.startMinutes,
+                                hasMoved: true,
+                              };
+                              moveDragRef.current = nextMove;
+                              setMoveDrag(nextMove);
+                            }
+                          }, 260);
+                          pendingTouchMoveRef.current = {
+                            occ,
+                            startClientX,
+                            startClientY,
+                            durationMinutes,
+                            offsetMinutes,
+                            timerId,
+                            activated: false,
+                          };
+                          return;
+                        }
+
+                        const nextMove = {
+                          occ,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          durationMinutes,
+                          offsetMinutes,
+                          currentStartMinutes: occ.startMinutes,
+                          hasMoved: false,
+                        };
+                        moveDragRef.current = nextMove;
+                        setMoveDrag(nextMove);
+                      }}
                       onClick={(e) => {
+                        if (suppressNextEventClickRef.current) return;
                         if (
                           (e.target as HTMLElement).closest(
                             'button, input, form, [data-day-popover="true"]'
@@ -1839,7 +2121,7 @@ export const DayView: React.FC<DayViewProps> = ({
                           setMobileOverlayOccKey(occ.occurrenceKey);
                         }
                       }}
-                      className={`relative flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-xl border shadow-xs transition-shadow hover:shadow-md ${
+                      className={`relative flex h-full w-full cursor-grab flex-col overflow-hidden rounded-xl border shadow-xs transition-shadow hover:shadow-md active:cursor-grabbing ${
                         isCompact ? 'justify-center px-2.5 py-0.5' : 'px-3 py-1.5'
                       }`}
                       style={{
@@ -1853,23 +2135,27 @@ export const DayView: React.FC<DayViewProps> = ({
                         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                           {isCompact && (
                             <span
-                              onDoubleClick={(e) => {
+                              onClick={(e) => {
+                                if (suppressNextEventClickRef.current) return;
                                 e.stopPropagation();
+                                setEditingTimeOccKey(null);
+                                setEditingTitleOccKey(null);
                                 setEditingCatOccKey(
                                   isEditingCat ? null : occ.occurrenceKey
                                 );
                                 setShowInlineColorWheel(false);
                               }}
                               data-day-popover-trigger="true"
-                              className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/50"
+                              className="h-2.5 w-2.5 shrink-0 cursor-pointer rounded-full border border-white/50"
                               style={{backgroundColor: occ.colorHex}}
-                              title="Doppelklick: Kategorie / Farbe ändern"
+                              title="Klicken: Kategorie / Farbe ändern"
                             />
                           )}
 
                           {isEditingTitle ? (
                             <input
                               type="text"
+                              data-no-drag="true"
                               autoFocus
                               value={editingTitleVal}
                               onClick={(e) => e.stopPropagation()}
@@ -1887,16 +2173,19 @@ export const DayView: React.FC<DayViewProps> = ({
                             />
                           ) : (
                             <h3
-                              onDoubleClick={(e) => {
+                              onClick={(e) => {
+                                if (suppressNextEventClickRef.current) return;
                                 e.stopPropagation();
+                                setEditingTimeOccKey(null);
+                                setEditingCatOccKey(null);
                                 setEditingTitleVal(occ.title);
                                 setEditingTitleOccKey(occ.occurrenceKey);
                               }}
-                              className={`truncate text-sm font-semibold leading-tight ${
+                              className={`cursor-text truncate text-sm font-semibold leading-tight ${
                                 occ.isCancelled ? 'line-through' : ''
                               }`}
                               style={{flex: '0 1 auto', minWidth: 0}}
-                              title="Doppelklick: Titel bearbeiten"
+                              title="Klicken: Titel bearbeiten"
                             >
                               {occ.title}
                             </h3>
@@ -1905,8 +2194,11 @@ export const DayView: React.FC<DayViewProps> = ({
                           {isCompact && !isEditingTitle && (
                             <>
                               <span
-                                onDoubleClick={(e) => {
+                                onClick={(e) => {
+                                  if (suppressNextEventClickRef.current) return;
                                   e.stopPropagation();
+                                  setEditingCatOccKey(null);
+                                  setEditingTitleOccKey(null);
                                   setEditingStartVal(minutesToTimeStr(occ.startMinutes));
                                   setEditingEndVal(
                                     minutesToTimeStr(occ.endMinutes) === '24:00'
@@ -1916,13 +2208,13 @@ export const DayView: React.FC<DayViewProps> = ({
                                   setEditingTimeOccKey(occ.occurrenceKey);
                                 }}
                                 data-day-popover-trigger="true"
-                                className="font-mono-tabular truncate text-[11px]"
+                                className="font-mono-tabular cursor-pointer truncate rounded px-0.5 text-[11px] hover:bg-black/10"
                                 style={{
                                   color: cardMutedText,
                                   flex: '0 1000 auto',
                                   minWidth: 0,
                                 }}
-                                title="Doppelklick: Uhrzeit ändern"
+                                title="Klicken: Uhrzeit ändern"
                               >
                                 {minutesToTimeStr(occ.startMinutes)}–
                                 {minutesToTimeStr(endMins)}
@@ -1985,11 +2277,6 @@ export const DayView: React.FC<DayViewProps> = ({
                             aria-label="Anhänge & Links"
                           >
                             <Paperclip className="h-3.5 w-3.5" />
-                            {occ.attachments.length > 0 && (
-                              <span className="font-mono-tabular ml-0.5 text-[9px] font-bold">
-                                {occ.attachments.length}
-                              </span>
-                            )}
                           </button>
                           <button
                             type="button"
@@ -2020,7 +2307,7 @@ export const DayView: React.FC<DayViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Row 2: Time (double-click edit), category (double-click edit) & + Untertermin */}
+                      {/* Row 2: Time (single-click edit), category (single-click edit) & + Untertermin */}
                       {!isCompact && (
                         <div className="mt-0.5 flex flex-col items-start">
                           <div className="flex w-full items-center justify-between gap-2">
@@ -2030,8 +2317,11 @@ export const DayView: React.FC<DayViewProps> = ({
                             >
                               <span
                                 data-day-popover-trigger="true"
-                                onDoubleClick={(e) => {
+                                onClick={(e) => {
+                                  if (suppressNextEventClickRef.current) return;
                                   e.stopPropagation();
+                                  setEditingCatOccKey(null);
+                                  setEditingTitleOccKey(null);
                                   setEditingStartVal(minutesToTimeStr(occ.startMinutes));
                                   setEditingEndVal(
                                     minutesToTimeStr(occ.endMinutes) === '24:00'
@@ -2040,8 +2330,8 @@ export const DayView: React.FC<DayViewProps> = ({
                                   );
                                   setEditingTimeOccKey(occ.occurrenceKey);
                                 }}
-                                className="font-mono-tabular cursor-text rounded px-0.5 hover:bg-black/10"
-                                title="Doppelklick: Uhrzeit ändern"
+                                className="font-mono-tabular cursor-pointer rounded px-0.5 hover:bg-black/10"
+                                title="Klicken: Uhrzeit ändern"
                               >
                                 {minutesToTimeStr(occ.startMinutes)}–
                                 {minutesToTimeStr(endMins)}
@@ -2049,15 +2339,18 @@ export const DayView: React.FC<DayViewProps> = ({
                               <span>·</span>
                               <span
                                 data-day-popover-trigger="true"
-                                onDoubleClick={(e) => {
+                                onClick={(e) => {
+                                  if (suppressNextEventClickRef.current) return;
                                   e.stopPropagation();
+                                  setEditingTimeOccKey(null);
+                                  setEditingTitleOccKey(null);
                                   setEditingCatOccKey(
                                     isEditingCat ? null : occ.occurrenceKey
                                   );
                                   setShowInlineColorWheel(false);
                                 }}
                                 className="inline-flex cursor-pointer items-center gap-1 rounded px-0.5 hover:bg-black/10"
-                                title="Doppelklick: Kategorie / Farbe ändern"
+                                title="Klicken: Kategorie / Farbe ändern"
                               >
                                 <span
                                   className="h-2 w-2 rounded-full border border-white/40"
@@ -2307,9 +2600,15 @@ export const DayView: React.FC<DayViewProps> = ({
 
                       {/* Bottom Resize Handle */}
                       <div
+                        data-no-drag="true"
                         onPointerDown={(e) => {
                           e.stopPropagation();
-                          setResizeDrag({occ, endMinutes: occ.endMinutes});
+                          const nextResize = {occ, endMinutes: occ.endMinutes};
+                          resizeDragRef.current = nextResize;
+                          setResizeDrag(nextResize);
+                          if (e.pointerType === 'touch') {
+                            resizeActiveRef.current = true;
+                          }
                         }}
                         className="absolute bottom-0 left-0 right-0 h-2.5 touch-none cursor-ns-resize opacity-0 transition-opacity group-hover:opacity-100"
                         title="Dauer ziehen"
@@ -2323,7 +2622,9 @@ export const DayView: React.FC<DayViewProps> = ({
                       <div
                         data-day-popover="true"
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute left-0 top-full z-50 mt-1 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-900 shadow-xl"
+                        className={`absolute left-0 z-50 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-900 shadow-xl ${
+                          topPx + 240 > 24 * hourHeight ? 'bottom-full mb-1' : 'top-full mt-1'
+                        }`}
                       >
                         <ClockTimePicker
                           compact
@@ -2374,7 +2675,9 @@ export const DayView: React.FC<DayViewProps> = ({
                       <div
                         data-day-popover="true"
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute left-0 right-0 top-full z-50 mt-1 min-w-[210px] rounded-xl border border-slate-200 bg-white p-2.5 text-xs text-slate-900 shadow-xl"
+                        className={`absolute left-0 right-0 z-50 min-w-[210px] rounded-xl border border-slate-200 bg-white p-2.5 text-xs text-slate-900 shadow-xl ${
+                          topPx + 260 > 24 * hourHeight ? 'bottom-full mb-1' : 'top-full mt-1'
+                        }`}
                       >
                         <div className="mb-1.5 flex items-center justify-between">
                           <span className="text-[11px] font-semibold text-slate-600">
@@ -3434,12 +3737,14 @@ export const DayView: React.FC<DayViewProps> = ({
                         />
                       ) : (
                         <h3
-                          onDoubleClick={() => {
+                          onClick={() => {
+                            setEditingTimeOccKey(null);
+                            setEditingCatOccKey(null);
                             setEditingTitleVal(mobileOverlayOcc.title);
                             setEditingTitleOccKey(mobileOverlayOcc.occurrenceKey);
                           }}
-                          className="truncate text-base font-semibold text-slate-900"
-                          title="Doppelklick: Titel bearbeiten"
+                          className="cursor-text truncate text-base font-semibold text-slate-900"
+                          title="Klicken: Titel bearbeiten"
                         >
                           {mobileOverlayOcc.title}
                         </h3>
@@ -3503,7 +3808,9 @@ export const DayView: React.FC<DayViewProps> = ({
                           </div>
                         ) : (
                           <span
-                            onDoubleClick={() => {
+                            onClick={() => {
+                              setEditingCatOccKey(null);
+                              setEditingTitleOccKey(null);
                               setEditingStartVal(
                                 minutesToTimeStr(mobileOverlayOcc.startMinutes)
                               );
@@ -3514,8 +3821,8 @@ export const DayView: React.FC<DayViewProps> = ({
                               );
                               setEditingTimeOccKey(mobileOverlayOcc.occurrenceKey);
                             }}
-                            className="font-mono-tabular"
-                            title="Doppelklick: Uhrzeit ändern"
+                            className="font-mono-tabular cursor-pointer rounded px-1 py-0.5 hover:bg-slate-100"
+                            title="Klicken: Uhrzeit ändern"
                           >
                             {minutesToTimeStr(mobileOverlayOcc.startMinutes)}–
                             {minutesToTimeStr(mobileOverlayOcc.endMinutes)}
@@ -3523,13 +3830,16 @@ export const DayView: React.FC<DayViewProps> = ({
                         )}
 
                         <span
-                          onDoubleClick={() => {
+                          onClick={() => {
+                            setEditingTimeOccKey(null);
+                            setEditingTitleOccKey(null);
                             setEditingCatOccKey(
                               isMobileEditingCat ? null : mobileOverlayOcc.occurrenceKey
                             );
+                            setShowInlineColorWheel(false);
                           }}
-                          className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-slate-100"
-                          title="Doppelklick: Kategorie ändern"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 hover:bg-slate-100"
+                          title="Klicken: Kategorie ändern"
                         >
                           <span
                             className="h-2.5 w-2.5 rounded-full"
@@ -3540,27 +3850,74 @@ export const DayView: React.FC<DayViewProps> = ({
                       </div>
 
                       {isMobileEditingCat && (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {categories.map((cat) => (
+                        <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2">
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <span className="text-[11px] font-semibold text-slate-600">
+                              Kategorie &amp; Farbe
+                            </span>
                             <button
-                              key={cat.id}
+                              type="button"
+                              onClick={() => setShowInlineColorWheel((v) => !v)}
+                              className="rounded p-1 text-slate-500 hover:bg-slate-200/70"
+                              title="Farbenrad"
+                            >
+                              <Palette className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {categories.map((cat) => (
+                              <button
+                                key={cat.id}
+                                type="button"
+                                onClick={async () => {
+                                  await onUpdateEventDetails(mobileOverlayOcc, {
+                                    category_id: cat.id,
+                                    custom_color: null,
+                                  });
+                                  setEditingCatOccKey(null);
+                                  setShowInlineColorWheel(false);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px]"
+                              >
+                                <span
+                                  className="h-2 w-2 rounded-full"
+                                  style={{backgroundColor: cat.color}}
+                                />
+                                <span>{cat.name}</span>
+                              </button>
+                            ))}
+                            <button
                               type="button"
                               onClick={async () => {
                                 await onUpdateEventDetails(mobileOverlayOcc, {
-                                  category_id: cat.id,
+                                  category_id: null,
                                   custom_color: null,
                                 });
                                 setEditingCatOccKey(null);
+                                setShowInlineColorWheel(false);
                               }}
-                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px]"
+                              className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600"
                             >
-                              <span
-                                className="h-2 w-2 rounded-full"
-                                style={{backgroundColor: cat.color}}
-                              />
-                              <span>{cat.name}</span>
+                              Keine
                             </button>
-                          ))}
+                          </div>
+                          {showInlineColorWheel && (
+                            <div className="mt-2.5 flex justify-center border-t border-slate-200 pt-2">
+                              <ColorWheel
+                                value={
+                                  mobileOverlayOcc.event.custom_color ||
+                                  mobileOverlayOcc.colorHex
+                                }
+                                onChange={(hex) =>
+                                  void onUpdateEventDetails(mobileOverlayOcc, {
+                                    category_id: null,
+                                    custom_color: hex,
+                                  })
+                                }
+                                size={120}
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

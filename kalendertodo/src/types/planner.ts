@@ -144,6 +144,7 @@ export interface EventOccurrence {
   layoutLeftPct: number;
   layoutWidthPct: number;
   layoutZOffset: number;
+  sameColorOverlapDepth: number;
 }
 
 export type ViewMode = 'week' | 'day' | 'list' | 'lists' | 'settings';

@@ -114,18 +114,22 @@ export function getRelativeLuminance(hex: string): number {
  * Automatically calculates main event surface + lighter shade for To-Dos & Attachments
  * from a single category or custom color wheel hex.
  */
-export function computeEventTheme(hex: string): EventColorTheme {
+export function computeEventTheme(hex: string, overlapLightenSteps = 0): EventColorTheme {
   const validHex = /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.toUpperCase() : '#2563EB';
   const hsl = hexToHsl(validHex);
 
-  // Main event block uses a clean, well-balanced mid/rich tint
-  const mainL = clamp(hsl.l, 34, 58);
+  // Main event block uses a clean, well-balanced mid/rich tint,
+  // stepped slightly lighter when overlapping in front of a same-color event
+  const baseMainL = clamp(hsl.l, 34, 58);
+  const lightenBoost = overlapLightenSteps > 0 ? Math.min(overlapLightenSteps, 3) * 12 : 0;
+  const mainL =
+    overlapLightenSteps > 0 ? clamp(baseMainL + lightenBoost, 44, 80) : baseMainL;
   const mainS = clamp(hsl.s, 28, 86);
   const base = hslToHex(hsl.h, mainS, mainL);
   const lum = getRelativeLuminance(base);
   const useDarkInkOnMain = lum > 0.36;
 
-  // Lighter version for To-Dos & Attachments (per user spec)
+  // Lighter version for To-Dos & Attachments (derived from base category saturation)
   const lightBg = hslToHex(hsl.h, clamp(mainS * 0.75, 20, 75), 94);
   const lightBorder = hslToHex(hsl.h, clamp(mainS * 0.75, 22, 72), 81);
   const lightText = hslToHex(hsl.h, clamp(mainS * 0.9, 30, 82), 23);
@@ -135,7 +139,11 @@ export function computeEventTheme(hex: string): EventColorTheme {
   return {
     base,
     surfaceBg: base,
-    surfaceBorder: hslToHex(hsl.h, mainS, clamp(mainL - 10, 18, 52)),
+    surfaceBorder: hslToHex(
+      hsl.h,
+      mainS,
+      clamp(mainL - (overlapLightenSteps > 0 ? 14 : 10), 18, 66)
+    ),
     surfaceText: useDarkInkOnMain ? '#0F172A' : '#FFFFFF',
     surfaceMutedText: useDarkInkOnMain ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.82)',
     subEventBg,
