@@ -367,3 +367,22 @@ end;
 $$;
 
 grant execute on function public.touch_keepalive_ping(text) to anon, authenticated;
+
+-- -----------------------------------------------------------------------------
+-- 13. Benutzer-Einstellungen (Dark Mode usw.)
+-- -----------------------------------------------------------------------------
+create table if not exists public.user_settings (
+  user_id uuid primary key references auth.users(id) on delete cascade default auth.uid(),
+  dark_mode boolean not null default false,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.user_settings enable row level security;
+
+create policy "Users manage own user_settings"
+  on public.user_settings for all
+  to authenticated
+  using (auth.uid() = user_id and public.is_allowed_user())
+  with check (auth.uid() = user_id and public.is_allowed_user());
+
+grant select, insert, update, delete on public.user_settings to authenticated;

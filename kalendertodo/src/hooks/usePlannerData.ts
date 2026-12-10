@@ -34,6 +34,21 @@ const EMPTY_DATA: PlannerDataState = {
 const CUSTOM_LISTS_FALLBACK_KEY = 'kalendertodo-custom-lists-v1';
 const TODO_EXTRAS_FALLBACK_KEY = 'kalendertodo-todo-extras-v1';
 const CANCELLED_EVENTS_FALLBACK_KEY = 'kalendertodo-cancelled-events-v1';
+const DARK_MODE_CACHE_KEY = 'kalendertodo-dark-mode-v1';
+
+function readCachedDarkMode(): boolean {
+  try {
+    return localStorage.getItem(DARK_MODE_CACHE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function applyDarkModeClass(enabled: boolean) {
+  if (typeof document === 'undefined') return;
+  document.documentElement.classList.toggle('dark', enabled);
+  document.documentElement.style.colorScheme = enabled ? 'dark' : 'light';
+}
 
 interface CancelledEventsFallback {
   events: Record<string, boolean>;
@@ -132,11 +147,13 @@ function isMissingSchemaError(err: unknown): boolean {
     message.includes('schema cache') ||
     message.includes('custom_lists') ||
     message.includes('custom_list_items') ||
+    message.includes('user_settings') ||
     (message.includes('column') &&
       (message.includes('priority') ||
         message.includes('subtasks') ||
         message.includes('is_starred') ||
         message.includes('is_birthday') ||
+        message.includes('dark_mode') ||
         message.includes('is_cancelled')))
   );
 }
@@ -262,6 +279,20 @@ export function usePlannerData() {
   const [dataError, setDataError] = useState<string | null>(null);
   const [schemaNeedsMigration, setSchemaNeedsMigration] = useState<boolean>(false);
   const [data, setData] = useState<PlannerDataState>(EMPTY_DATA);
+  const [darkMode, setDarkModeState] = useState<boolean>(() => {
+    const initial = readCachedDarkMode();
+    applyDarkModeClass(initial);
+    return initial;
+  });
+
+  useEffect(() => {
+    applyDarkModeClass(darkMode);
+    try {
+      localStorage.setItem(DARK_MODE_CACHE_KEY, darkMode ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [darkMode]);
 
   const isEmailAllowed = useCallback((candidateUser: User | null): {allowed: boolean; email: string} => {
     if (!candidateUser) return {allowed: false, email: ''};
@@ -414,7 +445,27 @@ export function usePlannerData() {
         customListItems = fb.items;
       }
 
-      if (missingListsTables || missingTodoColumns) {
+      let missingSettingsTable = false;
+      try {
+        const settingsRes = await supabase
+          .from('user_settings')
+          .select('dark_mode')
+          .maybeSingle();
+        if (settingsRes.error) {
+          if (isMissingSchemaError(settingsRes.error)) {
+            missingSettingsTable = true;
+          }
+        } else if (
+          settingsRes.data &&
+          typeof settingsRes.data.dark_mode === 'boolean'
+        ) {
+          setDarkModeState(settingsRes.data.dark_mode);
+        }
+      } catch {
+        missingSettingsTable = true;
+      }
+
+      if (missingListsTables || missingTodoColumns || missingSettingsTable) {
         setSchemaNeedsMigration(true);
       }
 
@@ -1996,6 +2047,29 @@ export function usePlannerData() {
     }
   };
 
+  const setDarkMode = useCallback(
+    async (enabled: boolean) => {
+      setDarkModeState(enabled);
+      if (!supabase || !user) return;
+      const {error} = await supabase.from('user_settings').upsert(
+        {
+          user_id: user.id,
+          dark_mode: enabled,
+          updated_at: new Date().toISOString(),
+        },
+        {onConflict: 'user_id'}
+      );
+      if (error && isMissingSchemaError(error)) {
+        setSchemaNeedsMigration(true);
+        return;
+      }
+      if (error) {
+        throw error;
+      }
+    },
+    [user]
+  );
+
   return {
     isConfigured: isSupabaseConfigured,
     user,
@@ -2005,6 +2079,8 @@ export function usePlannerData() {
     dataError,
     schemaNeedsMigration,
     data,
+    darkMode,
+    setDarkMode,
     signInWithGoogle,
     signOut,
     refreshAll,

@@ -138,6 +138,7 @@ interface DayViewProps {
   onDeleteTodo: (todoId: string) => Promise<void>;
   onOpenLooseTodoRecurrence: (todo: TodoItem) => void;
   onOpenAttachment: (att: AttachmentItem) => void;
+  darkMode?: boolean;
 }
 
 interface RightColumnCard {
@@ -204,6 +205,7 @@ export const DayView: React.FC<DayViewProps> = ({
   onDeleteTodo,
   onOpenLooseTodoRecurrence,
   onOpenAttachment,
+  darkMode = false,
 }) => {
   const todayStr = toLocalDateStr(new Date());
   const looseTodos = useMemo(
@@ -1475,13 +1477,9 @@ export const DayView: React.FC<DayViewProps> = ({
                       isJumpHighlighted
                         ? {
                             scale: [1, 1.07, 1, 1.07, 1],
-                            backgroundColor: [
-                              '#FFFFFF',
-                              '#DBEAFE',
-                              '#FFFFFF',
-                              '#DBEAFE',
-                              '#FFFFFF',
-                            ],
+                            backgroundColor: darkMode
+                              ? ['#111A2E', '#1E3A8A', '#111A2E', '#1E3A8A', '#111A2E']
+                              : ['#FFFFFF', '#DBEAFE', '#FFFFFF', '#DBEAFE', '#FFFFFF'],
                             boxShadow: [
                               '0 0 0 0px rgba(37, 99, 235, 0)',
                               '0 0 0 4px rgba(37, 99, 235, 0.55)',
@@ -1874,10 +1872,26 @@ export const DayView: React.FC<DayViewProps> = ({
                 );
                 const isCompact = heightPx < 42;
                 const theme = computeEventTheme(occ.colorHex, occ.sameColorOverlapDepth);
-                const cardSurfaceBg = occ.isCancelled ? '#F1F5F9' : theme.surfaceBg;
-                const cardSurfaceBorder = occ.isCancelled ? '#CBD5E1' : theme.surfaceBorder;
-                const cardSurfaceText = occ.isCancelled ? '#64748B' : theme.surfaceText;
-                const cardMutedText = occ.isCancelled ? '#94A3B8' : theme.surfaceMutedText;
+                const cardSurfaceBg = occ.isCancelled
+                  ? darkMode
+                    ? '#1E293B'
+                    : '#F1F5F9'
+                  : theme.surfaceBg;
+                const cardSurfaceBorder = occ.isCancelled
+                  ? darkMode
+                    ? '#334155'
+                    : '#CBD5E1'
+                  : theme.surfaceBorder;
+                const cardSurfaceText = occ.isCancelled
+                  ? darkMode
+                    ? '#94A3B8'
+                    : '#64748B'
+                  : theme.surfaceText;
+                const cardMutedText = occ.isCancelled
+                  ? darkMode
+                    ? '#64748B'
+                    : '#94A3B8'
+                  : theme.surfaceMutedText;
 
                 const isFocused = focusedOccurrenceKey === occ.occurrenceKey;
                 const isDimmed =
@@ -2905,9 +2919,17 @@ export const DayView: React.FC<DayViewProps> = ({
                               }
                             }}
                             style={{
-                              backgroundColor: isCollapsed ? '#E2E8F0' : theme.lightBg,
+                              backgroundColor: isCollapsed
+                                ? darkMode
+                                  ? '#334155'
+                                  : '#E2E8F0'
+                                : theme.lightBg,
                               borderColor: theme.surfaceBorder,
-                              color: isCollapsed ? '#64748B' : theme.lightText,
+                              color: isCollapsed
+                                ? darkMode
+                                  ? '#CBD5E1'
+                                  : '#64748B'
+                                : theme.lightText,
                               height: tabPacking.tabHeight,
                               marginTop: idx === 0 ? 0 : tabPacking.marginTopPx,
                               zIndex: idx + 1,
@@ -2957,7 +2979,11 @@ export const DayView: React.FC<DayViewProps> = ({
                           }
                         }}
                         style={{
-                          backgroundColor: isInlineTodoOpen ? theme.base : '#FFFFFF',
+                          backgroundColor: isInlineTodoOpen
+                            ? theme.base
+                            : darkMode
+                            ? '#1E293B'
+                            : '#FFFFFF',
                           borderColor: theme.surfaceBorder,
                           color: isInlineTodoOpen ? theme.surfaceText : theme.lightText,
                           height: tabPacking.tabHeight,

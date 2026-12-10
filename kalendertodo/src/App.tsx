@@ -554,6 +554,7 @@ export default function App() {
                   setLooseTodoRule(todo.recurrence_rule);
                 }}
                 onOpenAttachment={handleOpenAttachment}
+                darkMode={planner.darkMode}
               />
             )}
 
@@ -592,6 +593,7 @@ export default function App() {
                   setLooseTodoRule(todo.recurrence_rule);
                 }}
                 onOpenAttachment={handleOpenAttachment}
+                darkMode={planner.darkMode}
               />
             )}
 
@@ -649,6 +651,8 @@ export default function App() {
             {viewMode === 'settings' && (
               <SettingsView
                 userEmail={planner.user.email || ''}
+                darkMode={planner.darkMode}
+                onToggleDarkMode={planner.setDarkMode}
                 categories={planner.data.categories}
                 onCreateCategory={planner.createCategory}
                 onUpdateCategory={planner.updateCategory}

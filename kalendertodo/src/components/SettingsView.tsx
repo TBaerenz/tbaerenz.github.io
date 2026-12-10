@@ -1,5 +1,5 @@
 import React, {useState} from 'react';
-import {Check, LogOut, Pencil, Plus, Trash2} from 'lucide-react';
+import {Check, LogOut, Moon, Pencil, Plus, Sun, Trash2} from 'lucide-react';
 import type {Category} from '../types/planner';
 import {computeEventTheme} from '../utils/color';
 import {ColorWheel} from './ColorWheel';
@@ -7,6 +7,8 @@ import {PWAInstallButton} from './PWAInstallButton';
 
 interface SettingsViewProps {
   userEmail: string;
+  darkMode: boolean;
+  onToggleDarkMode: (enabled: boolean) => Promise<void> | void;
   categories: Category[];
   onCreateCategory: (name: string, color: string) => Promise<void>;
   onUpdateCategory: (id: string, name: string, color: string) => Promise<void>;
@@ -16,6 +18,8 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   userEmail,
+  darkMode,
+  onToggleDarkMode,
   categories,
   onCreateCategory,
   onUpdateCategory,
@@ -55,8 +59,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Einstellungen &amp; Kategorien
           </h2>
           <p className="mt-1 text-sm text-slate-500">
-            Lege Kategorien und ihre Hauptfarben fest. Die hellere Farbe für To-Dos und Anhänge wird automatisch berechnet.
+            Passe das Erscheinungsbild an und lege Kategorien samt Hauptfarben fest.
           </p>
+        </div>
+
+        {/* Appearance / Dark Mode Setting */}
+        <div className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+              {darkMode ? <Moon className="h-5 w-5" /> : <Sun className="h-5 w-5" />}
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-slate-900">Dark Mode</div>
+              <div className="text-xs text-slate-500">
+                Dunkles Design aktivieren (wird in deinem Konto gespeichert)
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={darkMode}
+            aria-label="Dark Mode umschalten"
+            onClick={() => void onToggleDarkMode(!darkMode)}
+            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+              darkMode
+                ? 'border-blue-500 bg-blue-600'
+                : 'border-slate-300 bg-slate-200'
+            }`}
+          >
+            <span
+              style={{backgroundColor: '#FFFFFF'}}
+              className={`inline-block h-5 w-5 transform rounded-full shadow-sm transition-transform ${
+                darkMode ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
         </div>
 
         {/* Category Editor + Color Wheel */}

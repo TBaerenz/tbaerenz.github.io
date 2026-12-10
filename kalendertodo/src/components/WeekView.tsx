@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowRightLeft,
   Cake,
+  CalendarDays,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -55,6 +56,7 @@ import {
 } from '../utils/recurrence';
 import {ClockTimePicker} from './ClockTimePicker';
 import {ColorWheel} from './ColorWheel';
+import {WeekDatePicker} from './WeekDatePicker';
 
 interface WeekViewProps {
   selectedDate: string;
@@ -114,6 +116,7 @@ interface WeekViewProps {
   ) => Promise<void>;
   onOpenLooseTodoRecurrence?: (todo: TodoItem) => void;
   onOpenAttachment: (att: AttachmentItem) => void;
+  darkMode?: boolean;
 }
 
 interface PopoutTabState {
@@ -194,6 +197,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   onUpdateTodoFields,
   onOpenLooseTodoRecurrence,
   onOpenAttachment,
+  darkMode = false,
 }) => {
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
   const [weekDaysCount, setWeekDaysCount] = useState<5 | 7>(() => {
@@ -285,6 +289,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   const [subQuickAdd, setSubQuickAdd] = useState<SubQuickAddState | null>(null);
   const [assignPickerTodoId, setAssignPickerTodoId] = useState<string | null>(null);
   const [openLooseDay, setOpenLooseDay] = useState<string | null>(null);
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [looseInput, setLooseInput] = useState('');
   const [drag, setDrag] = useState<DragInteraction | null>(null);
   const [pointerActive, setPointerActive] = useState(false);
@@ -473,6 +478,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         quickAdd ||
         subQuickAdd ||
         openLooseDay ||
+        datePickerOpen ||
         assignPickerTodoId ||
         editingTimeOccKey ||
         editingCatOccKey
@@ -493,6 +499,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
       setPopout(null);
       setPopoutShowDone(false);
       setOpenLooseDay(null);
+      setDatePickerOpen(false);
       setAssignPickerTodoId(null);
       setEditingCatOccKey(null);
       setShowInlineColorWheel(false);
@@ -507,6 +514,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         setQuickAdd(null);
         setSubQuickAdd(null);
         setOpenLooseDay(null);
+        setDatePickerOpen(false);
         setAssignPickerTodoId(null);
         setEditingTitleOccKey(null);
         setEditingTimeOccKey(null);
@@ -527,6 +535,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
     quickAdd,
     subQuickAdd,
     openLooseDay,
+    datePickerOpen,
     assignPickerTodoId,
     editingTimeOccKey,
     editingCatOccKey,
@@ -1041,9 +1050,34 @@ export const WeekView: React.FC<WeekViewProps> = ({
           >
             <ChevronRight className="h-4 w-4" />
           </button>
-          <h2 className="ml-1 font-mono-tabular text-xs font-semibold text-slate-900 sm:ml-2 sm:text-sm">
-            {formatWeekRangeLabel(displayedDates)}
-          </h2>
+          <div className="relative ml-1 sm:ml-2">
+            <button
+              type="button"
+              data-week-popover-trigger="true"
+              onClick={() => {
+                setPopout(null);
+                setQuickAdd(null);
+                setSubQuickAdd(null);
+                setOpenLooseDay(null);
+                setDatePickerOpen((v) => !v);
+              }}
+              className="font-mono-tabular inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-slate-900 transition-colors hover:bg-slate-100 sm:text-sm"
+              title="Datum, Monat oder Jahr schnell auswählen"
+            >
+              <CalendarDays className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+              <span>{formatWeekRangeLabel(displayedDates)}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            </button>
+            {datePickerOpen && (
+              <WeekDatePicker
+                selectedDate={selectedDate}
+                displayedDates={displayedDates}
+                todayStr={todayStr}
+                onSelectDate={(d) => onSelectDate(d)}
+                onClose={() => setDatePickerOpen(false)}
+              />
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
@@ -1665,10 +1699,26 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   const isCompact = heightPx < 38;
 
                   const theme = computeEventTheme(occ.colorHex, occ.sameColorOverlapDepth);
-                  const cardSurfaceBg = occ.isCancelled ? '#F1F5F9' : theme.surfaceBg;
-                  const cardSurfaceBorder = occ.isCancelled ? '#CBD5E1' : theme.surfaceBorder;
-                  const cardSurfaceText = occ.isCancelled ? '#64748B' : theme.surfaceText;
-                  const cardMutedText = occ.isCancelled ? '#94A3B8' : theme.surfaceMutedText;
+                  const cardSurfaceBg = occ.isCancelled
+                    ? darkMode
+                      ? '#1E293B'
+                      : '#F1F5F9'
+                    : theme.surfaceBg;
+                  const cardSurfaceBorder = occ.isCancelled
+                    ? darkMode
+                      ? '#334155'
+                      : '#CBD5E1'
+                    : theme.surfaceBorder;
+                  const cardSurfaceText = occ.isCancelled
+                    ? darkMode
+                      ? '#94A3B8'
+                      : '#64748B'
+                    : theme.surfaceText;
+                  const cardMutedText = occ.isCancelled
+                    ? darkMode
+                      ? '#64748B'
+                      : '#94A3B8'
+                    : theme.surfaceMutedText;
 
                   const openOccTodos = [...occ.todos]
                     .filter((t) => !isTodoCompletedOnDate(completions, t.id, occ.displayDate))
@@ -2573,7 +2623,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             }
                           }}
                           style={{
-                            backgroundColor: activeQuickAddForThis ? theme.base : '#FFFFFF',
+                            backgroundColor: activeQuickAddForThis
+                              ? theme.base
+                              : darkMode
+                              ? '#1E293B'
+                              : '#FFFFFF',
                             borderColor: theme.surfaceBorder,
                             color: activeQuickAddForThis ? theme.surfaceText : theme.lightText,
                             height: tabPacking.tabHeight,
