@@ -1849,7 +1849,10 @@ export const DayView: React.FC<DayViewProps> = ({
                   focusedOccurrenceKey !== occ.occurrenceKey;
 
                 const tabItems = [
-                  ...occ.todos.map((t) => ({id: t.id, kind: 'todo' as const, title: t.title})),
+                  ...[...occ.todos]
+                    .filter((t) => !isTodoCompletedOnDate(completions, t.id, occ.displayDate))
+                    .sort(compareTodosByPriority)
+                    .map((t) => ({id: t.id, kind: 'todo' as const, title: t.title})),
                   ...occ.attachments.map((a) => ({
                     id: a.id,
                     kind: 'attachment' as const,
@@ -2846,7 +2849,7 @@ export const DayView: React.FC<DayViewProps> = ({
                     {/* Inline Sub-Event Form anchored directly within event width when card is compact */}
                     {heightPx < 115 && renderInlineSubForm(false)}
 
-                    {/* Right-Edge Tabs + Quick-Add "+" Button (tightly packed inside event height) */}
+                    {/* Right-Edge Tabs + Quick-Add "+" Button (register-style overlap without shrinking) */}
                     <div
                       className="absolute -right-3.5 z-20 flex flex-col"
                       style={{top: tabPacking.topOffsetPx}}
@@ -2871,11 +2874,12 @@ export const DayView: React.FC<DayViewProps> = ({
                               color: isCollapsed ? '#64748B' : theme.lightText,
                               height: tabPacking.tabHeight,
                               marginTop: idx === 0 ? 0 : tabPacking.marginTopPx,
+                              zIndex: idx + 1,
                             }}
-                            className={`flex w-5 justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5 ${
-                              tabPacking.isUltraTight && tabPacking.marginTopPx < -1.5
-                                ? 'items-start pt-[1px]'
-                                : 'items-center'
+                            className={`relative flex w-5 justify-center rounded-r-md border text-[10px] font-bold transition-transform hover:z-30 hover:translate-x-0.5 ${
+                              tabPacking.isOverlapping
+                                ? 'items-start pt-[2px] shadow-[0_-1px_2px_rgba(0,0,0,0.14)]'
+                                : 'items-center shadow-xs'
                             }`}
                             title={
                               isSplitLayout
@@ -2884,15 +2888,9 @@ export const DayView: React.FC<DayViewProps> = ({
                             }
                           >
                             {item.kind === 'todo' ? (
-                              <span
-                                className={`rounded-full bg-current ${
-                                  tabPacking.isUltraTight ? 'h-1 w-1' : 'h-1.5 w-1.5'
-                                }`}
-                              />
+                              <span className="h-1.5 w-1.5 rounded-full bg-current" />
                             ) : (
-                              <FileText
-                                className={tabPacking.isUltraTight ? 'h-2 w-2' : 'h-3 w-3'}
-                              />
+                              <FileText className="h-3 w-3" />
                             )}
                           </button>
                         );
@@ -2928,18 +2926,17 @@ export const DayView: React.FC<DayViewProps> = ({
                           color: isInlineTodoOpen ? theme.surfaceText : theme.lightText,
                           height: tabPacking.tabHeight,
                           marginTop: tabItems.length > 0 ? tabPacking.marginTopPx : 0,
+                          zIndex: tabItems.length + 1,
                         }}
-                        className={`flex w-5 justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5 ${
-                          tabPacking.isUltraTight && tabPacking.marginTopPx < -1.5
-                            ? 'items-start pt-[1px]'
-                            : 'items-center'
+                        className={`relative flex w-5 items-center justify-center rounded-r-md border text-[10px] font-bold transition-transform hover:z-30 hover:translate-x-0.5 ${
+                          tabPacking.isOverlapping
+                            ? 'shadow-[0_-1px_2px_rgba(0,0,0,0.14)]'
+                            : 'shadow-xs'
                         }`}
                         title="Neues To-Do direkt rechts in der Liste anlegen"
                         aria-label="To-Do hinzufügen"
                       >
-                        <Plus
-                          className={tabPacking.isUltraTight ? 'h-2.5 w-2.5' : 'h-3 w-3'}
-                        />
+                        <Plus className="h-3 w-3" />
                       </button>
                     </div>
                   </div>

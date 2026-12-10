@@ -1619,12 +1619,14 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   const cardSurfaceText = occ.isCancelled ? '#64748B' : theme.surfaceText;
                   const cardMutedText = occ.isCancelled ? '#94A3B8' : theme.surfaceMutedText;
 
-                  const sortedOccTodos = [...occ.todos].sort(compareTodosByPriority);
+                  const openOccTodos = [...occ.todos]
+                    .filter((t) => !isTodoCompletedOnDate(completions, t.id, occ.displayDate))
+                    .sort(compareTodosByPriority);
                   const tabItems: Array<
                     | {kind: 'todo'; id: string; label: string; todo: TodoItem}
                     | {kind: 'attachment'; id: string; label: string; att: AttachmentItem}
                   > = [
-                    ...sortedOccTodos.map((t) => ({
+                    ...openOccTodos.map((t) => ({
                       kind: 'todo' as const,
                       id: t.id,
                       label: t.title,
@@ -2440,7 +2442,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Right-Edge Tab Plättchen + "+" Quick-Add Button (tightly packed inside event height) */}
+                      {/* Right-Edge Tab Plättchen + "+" Quick-Add Button (register-style overlap without shrinking) */}
                       <div
                         data-no-drag="true"
                         className="absolute -right-2.5 z-20 flex flex-col sm:-right-3"
@@ -2451,9 +2453,6 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             activePopoutForThis !== null &&
                             (!activePopoutForThis.focusedItemId ||
                               activePopoutForThis.focusedItemId === item.id);
-                          const isDone =
-                            item.kind === 'todo' &&
-                            isTodoCompletedOnDate(completions, item.id, occ.displayDate);
                           return (
                             <button
                               key={item.id}
@@ -2484,34 +2483,19 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 color: isActive ? theme.surfaceText : theme.lightText,
                                 height: tabPacking.tabHeight,
                                 marginTop: idx === 0 ? 0 : tabPacking.marginTopPx,
+                                zIndex: idx + 1,
                               }}
-                              className={`flex w-3.5 justify-center rounded-r-md border text-[9px] font-bold shadow-xs transition-transform hover:translate-x-0.5 sm:w-4 ${
-                                tabPacking.isUltraTight && tabPacking.marginTopPx < -1.5
-                                  ? 'items-start pt-[1px]'
-                                  : 'items-center'
+                              className={`relative flex w-3.5 justify-center rounded-r-md border text-[9px] font-bold transition-transform hover:z-30 hover:translate-x-0.5 sm:w-4 ${
+                                tabPacking.isOverlapping
+                                  ? 'items-start pt-[2px] shadow-[0_-1px_2px_rgba(0,0,0,0.14)]'
+                                  : 'items-center shadow-xs'
                               }`}
                               title={item.label}
                             >
                               {item.kind === 'todo' ? (
-                                isDone ? (
-                                  <Check
-                                    className={
-                                      tabPacking.isUltraTight ? 'h-2 w-2' : 'h-2.5 w-2.5'
-                                    }
-                                  />
-                                ) : (
-                                  <span
-                                    className={`rounded-full bg-current ${
-                                      tabPacking.isUltraTight ? 'h-1 w-1' : 'h-1.5 w-1.5'
-                                    }`}
-                                  />
-                                )
+                                <span className="h-1.5 w-1.5 rounded-full bg-current" />
                               ) : (
-                                <FileText
-                                  className={
-                                    tabPacking.isUltraTight ? 'h-2 w-2' : 'h-2.5 w-2.5'
-                                  }
-                                />
+                                <FileText className="h-2.5 w-2.5" />
                               )}
                             </button>
                           );
@@ -2543,20 +2527,17 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             color: activeQuickAddForThis ? theme.surfaceText : theme.lightText,
                             height: tabPacking.tabHeight,
                             marginTop: tabItems.length > 0 ? tabPacking.marginTopPx : 0,
+                            zIndex: tabItems.length + 1,
                           }}
-                          className={`flex w-3.5 justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5 sm:w-4 ${
-                            tabPacking.isUltraTight && tabPacking.marginTopPx < -1.5
-                              ? 'items-start pt-[1px]'
-                              : 'items-center'
+                          className={`relative flex w-3.5 items-center justify-center rounded-r-md border text-[10px] font-bold transition-transform hover:z-30 hover:translate-x-0.5 sm:w-4 ${
+                            tabPacking.isOverlapping
+                              ? 'shadow-[0_-1px_2px_rgba(0,0,0,0.14)]'
+                              : 'shadow-xs'
                           }`}
                           title="Neues To-Do für diesen Termin oder Untertermin"
                           aria-label="To-Do hinzufügen"
                         >
-                          <Plus
-                            className={
-                              tabPacking.isUltraTight ? 'h-2 w-2' : 'h-2.5 w-2.5'
-                            }
-                          />
+                          <Plus className="h-2.5 w-2.5" />
                         </button>
                       </div>
 

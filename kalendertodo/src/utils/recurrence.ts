@@ -576,56 +576,45 @@ export function computeTabPacking(
 ): {
   tabHeight: number;
   marginTopPx: number;
-  isTight: boolean;
-  isUltraTight: boolean;
+  isOverlapping: boolean;
   topOffsetPx: number;
 } {
-  if (totalCount <= 0) {
+  const maxSingleH = Math.max(14, cardHeightPx - 4);
+  const tabHeight = Math.min(baseTabHeight, maxSingleH);
+  const topOffsetPx = Math.max(
+    1,
+    Math.min(cardHeightPx < 36 ? 2 : 4, Math.floor((cardHeightPx - tabHeight) / 2))
+  );
+
+  if (totalCount <= 1) {
     return {
-      tabHeight: baseTabHeight,
-      marginTopPx: 0,
-      isTight: false,
-      isUltraTight: false,
-      topOffsetPx: 2,
+      tabHeight,
+      marginTopPx: -defaultOverlap,
+      isOverlapping: false,
+      topOffsetPx,
     };
   }
 
-  const topOffsetPx = cardHeightPx < 36 ? 1 : 4;
-  const availH = Math.max(18, cardHeightPx - topOffsetPx * 2);
-  const defaultStep = baseTabHeight - defaultOverlap;
-  const defaultTotalH = baseTabHeight + Math.max(0, totalCount - 1) * defaultStep;
+  const availH = Math.max(tabHeight, cardHeightPx - topOffsetPx * 2);
+  const defaultStep = tabHeight - defaultOverlap;
+  const defaultTotalH = tabHeight + Math.max(0, totalCount - 1) * defaultStep;
 
   if (defaultTotalH <= availH) {
     return {
-      tabHeight: baseTabHeight,
+      tabHeight,
       marginTopPx: -defaultOverlap,
-      isTight: false,
-      isUltraTight: false,
+      isOverlapping: false,
       topOffsetPx,
     };
   }
 
-  if (totalCount === 1) {
-    return {
-      tabHeight: Math.max(12, Math.min(baseTabHeight, availH)),
-      marginTopPx: 0,
-      isTight: true,
-      isUltraTight: false,
-      topOffsetPx,
-    };
-  }
-
-  const minTabH = 7;
-  const idealTabH = Math.floor((availH + (totalCount - 1) * 2) / totalCount);
-  const tabHeight = Math.max(minTabH, Math.min(baseTabHeight, idealTabH));
-  const step = (availH - tabHeight) / (totalCount - 1);
-  const marginTopPx = Math.min(-1, step - tabHeight);
+  const step = Math.max(0, (availH - tabHeight) / (totalCount - 1));
+  const marginTopPx = step - tabHeight;
 
   return {
     tabHeight,
     marginTopPx,
-    isTight: true,
-    isUltraTight: step < 8,
+    isOverlapping: marginTopPx < -defaultOverlap - 0.5,
     topOffsetPx,
   };
 }
