@@ -1543,7 +1543,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                 pointerOffsetInScroller,
               });
             }}
-            className="relative cursor-ns-resize touch-none border-r border-slate-200 bg-slate-50/60 select-none hover:bg-slate-100/70"
+            className="relative cursor-ns-resize touch-none border-r border-slate-200 bg-slate-50/95 select-none hover:bg-slate-100"
             title="Nach oben oder unten ziehen, um die Zeitskala zu stauchen oder zu strecken"
           >
             {hours.map((h) => (
@@ -1552,7 +1552,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                 className="relative border-b border-slate-100"
                 style={{height: hourHeight}}
               >
-                <span className="font-mono-tabular absolute -top-2 right-1.5 bg-white/85 px-0.5 text-[10px] font-medium text-slate-400">
+                <span className="font-mono-tabular absolute -top-2 right-1.5 bg-white px-0.5 text-[10px] font-medium text-slate-400">
                   {String(h).padStart(2, '0')}:00
                 </span>
               </div>
@@ -2629,7 +2629,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               ? '#1E293B'
                               : '#FFFFFF',
                             borderColor: theme.surfaceBorder,
-                            color: activeQuickAddForThis ? theme.surfaceText : theme.lightText,
+                            color: activeQuickAddForThis
+                              ? theme.surfaceText
+                              : darkMode
+                              ? theme.lightBg
+                              : theme.lightText,
                             height: tabPacking.tabHeight,
                             marginTop: tabItems.length > 0 ? tabPacking.marginTopPx : 0,
                             zIndex: tabItems.length + 1,

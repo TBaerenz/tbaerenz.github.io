@@ -60,8 +60,16 @@ html.dark [class~="bg-white/90"] {
   background-color: rgba(17, 26, 46, 0.90);
 }
 
+html.dark [class~="bg-white/85"] {
+  background-color: rgba(17, 26, 46, 0.88);
+}
+
 html.dark [class~="bg-white/80"] {
   background-color: rgba(17, 26, 46, 0.84);
+}
+
+html.dark [class~="bg-white/70"] {
+  background-color: rgba(17, 26, 46, 0.74);
 }
 
 html.dark .bg-slate-100,
@@ -111,6 +119,14 @@ html.dark [class~="hover:bg-slate-300/70"]:hover {
   background-color: #2b3d5e;
 }
 
+html.dark [class~="hover:bg-white"]:hover {
+  background-color: #1e2d4a;
+}
+
+html.dark [class~="hover:bg-white/80"]:hover {
+  background-color: rgba(30, 45, 74, 0.85);
+}
+
 html.dark .text-slate-900 {
   color: #f1f5f9;
 }
@@ -132,7 +148,7 @@ html.dark .text-slate-500 {
 }
 
 html.dark .text-slate-400 {
-  color: #64748b;
+  color: #8596ad;
 }
 
 html.dark .text-slate-300 {

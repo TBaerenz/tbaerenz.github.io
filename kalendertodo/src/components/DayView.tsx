@@ -2985,7 +2985,11 @@ export const DayView: React.FC<DayViewProps> = ({
                             ? '#1E293B'
                             : '#FFFFFF',
                           borderColor: theme.surfaceBorder,
-                          color: isInlineTodoOpen ? theme.surfaceText : theme.lightText,
+                          color: isInlineTodoOpen
+                            ? theme.surfaceText
+                            : darkMode
+                            ? theme.lightBg
+                            : theme.lightText,
                           height: tabPacking.tabHeight,
                           marginTop: tabItems.length > 0 ? tabPacking.marginTopPx : 0,
                           zIndex: tabItems.length + 1,
