@@ -426,6 +426,8 @@ export const DayView: React.FC<DayViewProps> = ({
   const splitCanvasRef = useRef<HTMLDivElement | null>(null);
   const anchorRefs = useRef<Map<string, HTMLElement>>(new Map());
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const groupRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const manualRightScrollUntilRef = useRef<number>(0);
   const [lines, setLines] = useState<ConnectorLine[]>([]);
 
   useEffect(() => {
@@ -441,28 +443,6 @@ export const DayView: React.FC<DayViewProps> = ({
 
   const initialScrollDayRef = useRef<string | null>(null);
   const lastFocusedScrollKeyRef = useRef<string | null>(null);
-  useEffect(() => {
-    const el = timelineScrollRef.current;
-    if (!el) return;
-
-    if (focusedOccurrenceKey) {
-      const focusToken = `${selectedDate}::${focusedOccurrenceKey}`;
-      const focusedOcc = dayOccurrences.find((o) => o.occurrenceKey === focusedOccurrenceKey);
-      if (focusedOcc && lastFocusedScrollKeyRef.current !== focusToken) {
-        el.scrollTop = Math.max(0, (focusedOcc.startMinutes / 60) * hourHeight - 56);
-        lastFocusedScrollKeyRef.current = focusToken;
-        initialScrollDayRef.current = selectedDate;
-        return;
-      }
-    } else {
-      lastFocusedScrollKeyRef.current = null;
-    }
-
-    if (initialScrollDayRef.current !== selectedDate) {
-      el.scrollTop = 7 * hourHeight - 16;
-      initialScrollDayRef.current = selectedDate;
-    }
-  }, [selectedDate, hourHeight, focusedOccurrenceKey, dayOccurrences]);
 
   const inlineNewTodoRef = useRef(inlineNewTodo);
   inlineNewTodoRef.current = inlineNewTodo;
@@ -679,6 +659,174 @@ export const DayView: React.FC<DayViewProps> = ({
     selectedDate,
   ]);
 
+  const visibleGroups = useMemo(
+    () =>
+      orderedRightOccurrences
+        .map((occ) => {
+          const subMap = new Map(occ.subEvents.map((s) => [s.id, s]));
+          const uncollapsedTodos = occ.todos.filter(
+            (t) => !collapsedItemIds.has(t.id)
+          );
+          const openTodos = uncollapsedTodos
+            .filter((t) => !isTodoCompletedOnDate(completions, t.id, selectedDate))
+            .sort(compareTodosByPriority);
+          const doneTodos = uncollapsedTodos
+            .filter((t) => isTodoCompletedOnDate(completions, t.id, selectedDate))
+            .sort(compareTodosByPriority);
+          const visibleAttachments = occ.attachments.filter(
+            (a) => !collapsedItemIds.has(a.id)
+          );
+          const isAddingInlineTodo =
+            inlineNewTodo?.occurrenceKey === occ.occurrenceKey;
+          return {
+            occ,
+            subMap,
+            openTodos,
+            doneTodos,
+            visibleAttachments,
+            isAddingInlineTodo,
+          };
+        })
+        .filter(
+          (g) =>
+            g.openTodos.length > 0 ||
+            g.doneTodos.length > 0 ||
+            g.visibleAttachments.length > 0 ||
+            g.isAddingInlineTodo
+        ),
+    [
+      orderedRightOccurrences,
+      collapsedItemIds,
+      completions,
+      selectedDate,
+      inlineNewTodo?.occurrenceKey,
+    ]
+  );
+
+  const syncRightColumnToTimeline = useCallback(() => {
+    if (!isSplitLayout) return;
+    if (effectiveFocusedOccurrenceKey !== null) return;
+    if (performance.now() < manualRightScrollUntilRef.current) return;
+
+    const leftScroller = timelineScrollRef.current;
+    const rightCol = rightColumnRef.current;
+    if (!leftScroller || !rightCol) return;
+
+    const maxRightScroll = Math.max(0, rightCol.scrollHeight - rightCol.clientHeight);
+    if (maxRightScroll <= 0) {
+      if (rightCol.scrollTop !== 0) rightCol.scrollTop = 0;
+      return;
+    }
+
+    const anchors: Array<{
+      occTop: number;
+      occBottom: number;
+      occMid: number;
+      groupTop: number;
+      groupBottom: number;
+    }> = [];
+    for (const g of visibleGroups) {
+      const el = groupRefs.current.get(g.occ.occurrenceKey);
+      if (!el) continue;
+      const occTop = (g.occ.startMinutes / 60) * hourHeight;
+      const occBottom = (g.occ.endMinutes / 60) * hourHeight;
+      const occMid = ((g.occ.startMinutes + g.occ.endMinutes) / 2 / 60) * hourHeight;
+      anchors.push({
+        occTop,
+        occBottom,
+        occMid,
+        groupTop: el.offsetTop,
+        groupBottom: el.offsetTop + el.offsetHeight,
+      });
+    }
+    if (anchors.length === 0) return;
+
+    const leftScrollTop = leftScroller.scrollTop;
+    const leftClientH = leftScroller.clientHeight;
+    const leftMaxScroll = Math.max(0, leftScroller.scrollHeight - leftClientH);
+
+    if (leftScrollTop <= 2) {
+      if (rightCol.scrollTop !== 0) rightCol.scrollTop = 0;
+      return;
+    }
+    if (leftMaxScroll > 0 && leftScrollTop >= leftMaxScroll - 2) {
+      if (Math.abs(rightCol.scrollTop - maxRightScroll) >= 0.5) {
+        rightCol.scrollTop = maxRightScroll;
+      }
+      return;
+    }
+
+    anchors.sort((a, b) => a.occMid - b.occMid);
+
+    const scrollProgress = leftMaxScroll > 0 ? leftScrollTop / leftMaxScroll : 0;
+    const focusFraction = 0.15 + 0.7 * scrollProgress;
+    const viewY = leftScrollTop + leftClientH * focusFraction;
+
+    const idealFor = (a: (typeof anchors)[number]) => {
+      const targetScreenTop = Math.max(
+        16,
+        Math.min(rightCol.clientHeight - 96, a.occTop - leftScrollTop)
+      );
+      return a.groupTop - targetScreenTop;
+    };
+
+    let targetRightScroll = 0;
+    if (viewY <= anchors[0].occMid) {
+      const firstIdeal = idealFor(anchors[0]);
+      const t =
+        anchors[0].occMid > 0
+          ? Math.max(0, Math.min(1, viewY / anchors[0].occMid))
+          : 1;
+      targetRightScroll = firstIdeal * t;
+    } else if (viewY >= anchors[anchors.length - 1].occMid) {
+      const last = anchors[anchors.length - 1];
+      const lastIdeal = idealFor(last);
+      const tailSpan = Math.max(1, 24 * hourHeight - last.occMid);
+      const t = Math.max(0, Math.min(1, (viewY - last.occMid) / tailSpan));
+      targetRightScroll = lastIdeal + (maxRightScroll - lastIdeal) * t;
+    } else {
+      for (let i = 0; i < anchors.length - 1; i++) {
+        const a = anchors[i];
+        const b = anchors[i + 1];
+        if (viewY >= a.occMid && viewY <= b.occMid) {
+          const span = b.occMid - a.occMid;
+          const t = span > 0 ? (viewY - a.occMid) / span : 0;
+          const idealA = idealFor(a);
+          const idealB = idealFor(b);
+          targetRightScroll = idealA + (idealB - idealA) * t;
+          break;
+        }
+      }
+    }
+
+    const visibleAnchors = anchors.filter(
+      (a) =>
+        a.occBottom >= leftScrollTop + 12 &&
+        a.occTop <= leftScrollTop + leftClientH - 12
+    );
+    if (visibleAnchors.length > 0) {
+      const clamped = Math.max(0, Math.min(maxRightScroll, targetRightScroll));
+      const anyVisibleGroupInView = visibleAnchors.some((a) => {
+        const topInView = a.groupTop - clamped;
+        const bottomInView = a.groupBottom - clamped;
+        return bottomInView >= 36 && topInView <= rightCol.clientHeight - 40;
+      });
+      if (!anyVisibleGroupInView) {
+        const primary =
+          scrollProgress > 0.65
+            ? visibleAnchors[visibleAnchors.length - 1]
+            : visibleAnchors[0];
+        targetRightScroll =
+          primary.groupTop - Math.max(16, Math.min(rightCol.clientHeight * 0.35, primary.occTop - leftScrollTop));
+      }
+    }
+
+    const finalScroll = Math.max(0, Math.min(maxRightScroll, targetRightScroll));
+    if (Math.abs(rightCol.scrollTop - finalScroll) >= 0.5) {
+      rightCol.scrollTop = finalScroll;
+    }
+  }, [isSplitLayout, effectiveFocusedOccurrenceKey, visibleGroups, hourHeight]);
+
   const recomputeLines = useCallback(() => {
     if (!isSplitLayout || !splitCanvasRef.current || !timelineScrollRef.current) {
       setLines([]);
@@ -701,10 +849,10 @@ export const DayView: React.FC<DayViewProps> = ({
       const aRect = anchorEl.getBoundingClientRect();
       const cRect = cardEl.getBoundingClientRect();
 
-      if (aRect.bottom < scrollerRect.top + 4 || aRect.top > scrollerRect.bottom - 4) {
+      if (aRect.bottom < scrollerRect.top + 1 || aRect.top > scrollerRect.bottom - 1) {
         continue;
       }
-      if (rightRect && (cRect.bottom < rightRect.top + 4 || cRect.top > rightRect.bottom - 4)) {
+      if (rightRect && (cRect.bottom < rightRect.top + 1 || cRect.top > rightRect.bottom - 1)) {
         continue;
       }
 
@@ -760,9 +908,61 @@ export const DayView: React.FC<DayViewProps> = ({
     [recomputeLines]
   );
 
+  useEffect(() => {
+    const el = timelineScrollRef.current;
+    if (!el) return;
+
+    if (focusedOccurrenceKey) {
+      const focusToken = `${selectedDate}::${focusedOccurrenceKey}`;
+      const focusedOcc = dayOccurrences.find((o) => o.occurrenceKey === focusedOccurrenceKey);
+      if (focusedOcc && lastFocusedScrollKeyRef.current !== focusToken) {
+        el.scrollTop = Math.max(0, (focusedOcc.startMinutes / 60) * hourHeight - 56);
+        if (rightColumnRef.current) {
+          rightColumnRef.current.scrollTop = 0;
+        }
+        manualRightScrollUntilRef.current = 0;
+        lastFocusedScrollKeyRef.current = focusToken;
+        initialScrollDayRef.current = selectedDate;
+        scheduleLinesSync(520);
+        return;
+      }
+    } else {
+      lastFocusedScrollKeyRef.current = null;
+    }
+
+    if (initialScrollDayRef.current !== selectedDate) {
+      el.scrollTop = 7 * hourHeight - 16;
+      initialScrollDayRef.current = selectedDate;
+      manualRightScrollUntilRef.current = 0;
+      syncRightColumnToTimeline();
+      scheduleLinesSync(520);
+    }
+  }, [
+    selectedDate,
+    hourHeight,
+    focusedOccurrenceKey,
+    dayOccurrences,
+    syncRightColumnToTimeline,
+    scheduleLinesSync,
+  ]);
+
+  useEffect(() => {
+    manualRightScrollUntilRef.current = 0;
+    if (effectiveFocusedOccurrenceKey !== null) {
+      if (rightColumnRef.current) {
+        rightColumnRef.current.scrollTop = 0;
+      }
+    } else {
+      syncRightColumnToTimeline();
+    }
+    scheduleLinesSync(520);
+  }, [effectiveFocusedOccurrenceKey, syncRightColumnToTimeline, scheduleLinesSync]);
+
   useLayoutEffect(() => {
+    syncRightColumnToTimeline();
     scheduleLinesSync(520);
   }, [
+    syncRightColumnToTimeline,
     scheduleLinesSync,
     isSplitLayout,
     selectedDate,
@@ -785,30 +985,37 @@ export const DayView: React.FC<DayViewProps> = ({
   }, []);
 
   useEffect(() => {
-    const onResize = () => recomputeLines();
-    window.addEventListener('resize', onResize);
+    const onTimelineScroll = () => {
+      syncRightColumnToTimeline();
+      recomputeLines();
+    };
+    const onRightOrResize = () => recomputeLines();
+    window.addEventListener('resize', onRightOrResize);
     const scroller = timelineScrollRef.current;
     const rightCol = rightColumnRef.current;
     const canvasEl = splitCanvasRef.current;
     const leftTimelineEl = timelineLeftRef.current;
-    scroller?.addEventListener('scroll', onResize, {passive: true});
-    rightCol?.addEventListener('scroll', onResize, {passive: true});
+    scroller?.addEventListener('scroll', onTimelineScroll, {passive: true});
+    rightCol?.addEventListener('scroll', onRightOrResize, {passive: true});
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => scheduleLinesSync(250));
+      ro = new ResizeObserver(() => {
+        syncRightColumnToTimeline();
+        scheduleLinesSync(250);
+      });
       if (rightCol) ro.observe(rightCol);
       if (canvasEl) ro.observe(canvasEl);
       if (leftTimelineEl) ro.observe(leftTimelineEl);
     }
 
     return () => {
-      window.removeEventListener('resize', onResize);
-      scroller?.removeEventListener('scroll', onResize);
-      rightCol?.removeEventListener('scroll', onResize);
+      window.removeEventListener('resize', onRightOrResize);
+      scroller?.removeEventListener('scroll', onTimelineScroll);
+      rightCol?.removeEventListener('scroll', onRightOrResize);
       ro?.disconnect();
     };
-  }, [recomputeLines, scheduleLinesSync, isSplitLayout]);
+  }, [recomputeLines, scheduleLinesSync, syncRightColumnToTimeline, isSplitLayout]);
 
   const yToMinutes = useCallback(
     (clientY: number): number => {
@@ -1644,11 +1851,7 @@ export const DayView: React.FC<DayViewProps> = ({
                     {isExpanded && renderSubtasksSection(todo, Boolean(todo.recurrence_rule))}
                   </motion.div>
 
-                  {assignPopoverTodoId === todo.id && (
-                    <div className="absolute left-0 top-full z-50 w-72">
-                      {renderAssignPopover(todo)}
-                    </div>
-                  )}
+                  {renderAssignPopover(todo)}
                 </div>
               );
             })}
@@ -1680,6 +1883,15 @@ export const DayView: React.FC<DayViewProps> = ({
         {/* Left Column: Scrollable 24h Day Timeline (strict overflow-x-hidden so timeline never shifts sideways) */}
         <div
           ref={timelineScrollRef}
+          onWheel={() => {
+            manualRightScrollUntilRef.current = 0;
+          }}
+          onTouchStart={() => {
+            manualRightScrollUntilRef.current = 0;
+          }}
+          onPointerDown={() => {
+            manualRightScrollUntilRef.current = 0;
+          }}
           className={`overflow-y-auto overflow-x-hidden bg-transparent ${
             createDrag || moveDrag || resizeDrag ? 'touch-none' : 'touch-pan-y'
           } ${isSplitLayout ? 'w-[54%] border-r border-slate-200 lg:w-[56%]' : 'w-full'}`}
@@ -3044,6 +3256,15 @@ export const DayView: React.FC<DayViewProps> = ({
         {isSplitLayout && (
           <div
             ref={rightColumnRef}
+            onWheel={() => {
+              manualRightScrollUntilRef.current = performance.now() + 1500;
+            }}
+            onTouchStart={() => {
+              manualRightScrollUntilRef.current = performance.now() + 1500;
+            }}
+            onPointerDown={() => {
+              manualRightScrollUntilRef.current = performance.now() + 1500;
+            }}
             onClick={(e) => {
               if (
                 (e.target as HTMLElement).closest(
@@ -3054,7 +3275,7 @@ export const DayView: React.FC<DayViewProps> = ({
               }
               onFocusOccurrence(null);
             }}
-            className="flex-1 overflow-y-auto bg-slate-50/40 p-4 pl-8 lg:p-6 lg:pl-12"
+            className="relative flex-1 overflow-y-auto bg-slate-50/40 p-4 pb-24 pl-8 lg:p-6 lg:pb-28 lg:pl-12"
           >
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-xs font-semibold text-slate-500">
@@ -3072,40 +3293,6 @@ export const DayView: React.FC<DayViewProps> = ({
             </div>
 
             {(() => {
-              const visibleGroups = orderedRightOccurrences
-                .map((occ) => {
-                  const subMap = new Map(occ.subEvents.map((s) => [s.id, s]));
-                  const uncollapsedTodos = occ.todos.filter(
-                    (t) => !collapsedItemIds.has(t.id)
-                  );
-                  const openTodos = uncollapsedTodos
-                    .filter((t) => !isTodoCompletedOnDate(completions, t.id, selectedDate))
-                    .sort(compareTodosByPriority);
-                  const doneTodos = uncollapsedTodos
-                    .filter((t) => isTodoCompletedOnDate(completions, t.id, selectedDate))
-                    .sort(compareTodosByPriority);
-                  const visibleAttachments = occ.attachments.filter(
-                    (a) => !collapsedItemIds.has(a.id)
-                  );
-                  const isAddingInlineTodo =
-                    inlineNewTodo?.occurrenceKey === occ.occurrenceKey;
-                  return {
-                    occ,
-                    subMap,
-                    openTodos,
-                    doneTodos,
-                    visibleAttachments,
-                    isAddingInlineTodo,
-                  };
-                })
-                .filter(
-                  (g) =>
-                    g.openTodos.length > 0 ||
-                    g.doneTodos.length > 0 ||
-                    g.visibleAttachments.length > 0 ||
-                    g.isAddingInlineTodo
-                );
-
               if (visibleGroups.length === 0) {
                 return (
                   <div className="rounded-xl border border-dashed border-slate-200 bg-white/70 p-6 text-center text-xs text-slate-400">
@@ -3442,7 +3629,14 @@ export const DayView: React.FC<DayViewProps> = ({
                           normalizeTodoPriority(openTodos[0].priority) > 1);
 
                       return (
-                        <div key={occ.occurrenceKey} className="space-y-2">
+                        <div
+                          key={occ.occurrenceKey}
+                          ref={(el) => {
+                            if (el) groupRefs.current.set(occ.occurrenceKey, el);
+                            else groupRefs.current.delete(occ.occurrenceKey);
+                          }}
+                          className="space-y-2"
+                        >
                           {/* Inline New To-Do Card Directly in Right Column */}
                           {isAddingInlineTodo && inlineNewTodo && (
                             <form

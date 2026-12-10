@@ -1,4 +1,5 @@
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
   ArrowLeft,
   Calendar,
@@ -94,6 +95,17 @@ export const TodoMovePopover: React.FC<TodoMovePopoverProps> = ({
 
   const {dragStyle, onDragHandlePointerDown} = useDraggableFloating(todo.id);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose]);
+
   const calendarCells = useMemo(() => {
     const firstOfMonth = new Date(calYear, calMonth, 1, 0, 0, 0, 0);
     const dayOfWeek = firstOfMonth.getDay(); // 0=Sun..6=Sat
@@ -130,12 +142,11 @@ export const TodoMovePopover: React.FC<TodoMovePopoverProps> = ({
     );
   }, [chosenDate, getOccurrencesForDate]);
 
-  const dataAttrs =
-    popoverDataAttr === 'week'
-      ? {'data-week-popover': 'true'}
-      : popoverDataAttr === 'day'
-      ? {'data-day-popover': 'true'}
-      : {'data-list-popover': 'true'};
+  const portalDataAttrs = {
+    'data-week-popover': popoverDataAttr === 'week' ? 'true' : undefined,
+    'data-day-popover': popoverDataAttr === 'day' ? 'true' : undefined,
+    'data-list-popover': popoverDataAttr === 'list' ? 'true' : undefined,
+  };
 
   const handleAssign = async (
     targetEventId: string | null,
@@ -152,186 +163,202 @@ export const TodoMovePopover: React.FC<TodoMovePopoverProps> = ({
     }
   };
 
-  return (
+  return createPortal(
     <div
-      {...dataAttrs}
-      style={dragStyle}
-      onPointerDown={(e) => e.stopPropagation()}
+      {...portalDataAttrs}
+      data-no-drag="true"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) onClose();
+      }}
       onClick={(e) => e.stopPropagation()}
-      className="relative z-40 mt-2 w-full min-w-[244px] rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-900 shadow-xl"
+      className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[1px]"
     >
-      {chosenDate === null ? (
-        <>
-          <div
-            onPointerDown={onDragHandlePointerDown}
-            className="mb-1.5 flex cursor-grab touch-none items-center justify-between px-1 select-none active:cursor-grabbing"
-          >
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
-              <GripHorizontal className="h-3 w-3 text-slate-400" />
-              <span>Wohin verschieben?</span>
-            </span>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              aria-label="Schließen"
+      <div
+        {...portalDataAttrs}
+        data-no-drag="true"
+        style={dragStyle}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[300px] rounded-2xl border border-slate-200 bg-white p-3 text-xs text-slate-900 shadow-2xl"
+      >
+        {chosenDate === null ? (
+          <>
+            <div
+              onPointerDown={onDragHandlePointerDown}
+              className="mb-2 flex cursor-grab touch-none items-center justify-between gap-2 border-b border-slate-100 pb-2 select-none active:cursor-grabbing"
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="space-y-1">
-            <button
-              type="button"
-              onClick={() => setChosenDate(todayStr)}
-              className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-slate-800 transition-colors hover:bg-slate-100"
-            >
-              <span className="flex items-center gap-1.5">
-                <CalendarDays className="h-3.5 w-3.5 text-blue-600" />
-                <span>Heute</span>
-              </span>
-              <span className="flex items-center gap-1 text-[10px] text-slate-400">
-                <span>{formatShortGermanDate(todayStr)}</span>
-                <ChevronRight className="h-3 w-3" />
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setChosenDate(tomorrowStr)}
-              className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-slate-800 transition-colors hover:bg-slate-100"
-            >
-              <span className="flex items-center gap-1.5">
-                <CalendarDays className="h-3.5 w-3.5 text-slate-500" />
-                <span>Morgen</span>
-              </span>
-              <span className="flex items-center gap-1 text-[10px] text-slate-400">
-                <span>{formatShortGermanDate(tomorrowStr)}</span>
-                <ChevronRight className="h-3 w-3" />
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setChosenDate(nextMondayStr)}
-              className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-slate-800 transition-colors hover:bg-slate-100"
-            >
-              <span className="flex items-center gap-1.5">
-                <CalendarDays className="h-3.5 w-3.5 text-slate-500" />
-                <span>Nächsten Montag</span>
-              </span>
-              <span className="flex items-center gap-1 text-[10px] text-slate-400">
-                <span>{formatShortGermanDate(nextMondayStr)}</span>
-                <ChevronRight className="h-3 w-3" />
-              </span>
-            </button>
-
-            <div className="border-t border-slate-100 pt-1">
+              <div className="min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                  <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span>Wohin verschieben?</span>
+                </span>
+                <p className="mt-0.5 truncate pl-5 text-[11px] text-slate-500">
+                  {todo.title}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setShowCustomPicker((v) => !v)}
-                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100"
+                onClick={onClose}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Schließen"
               >
-                <span className="flex items-center gap-1.5">
-                  <Calendar className="h-3.5 w-3.5 text-slate-500" />
-                  <span>Datum wählen...</span>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => setChosenDate(todayStr)}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100"
+              >
+                <span className="flex items-center gap-2">
+                  <CalendarDays className="h-3.5 w-3.5 text-blue-600" />
+                  <span>Heute</span>
                 </span>
-                <ChevronRight
-                  className={`h-3 w-3 text-slate-400 transition-transform ${
-                    showCustomPicker ? 'rotate-90' : ''
-                  }`}
-                />
+                <span className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>{formatShortGermanDate(todayStr)}</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </span>
               </button>
 
-              {showCustomPicker && (
-                <div className="mt-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2">
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={() => shiftCalMonth(-1)}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-                      aria-label="Vorheriger Monat"
-                    >
-                      <ChevronLeft className="h-3.5 w-3.5" />
-                    </button>
-                    <span className="text-[11px] font-bold text-slate-800">
-                      {MONTH_NAMES_FULL[calMonth]} {calYear}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => shiftCalMonth(1)}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-                      aria-label="Nächster Monat"
-                    >
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+              <button
+                type="button"
+                onClick={() => setChosenDate(tomorrowStr)}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100"
+              >
+                <span className="flex items-center gap-2">
+                  <CalendarDays className="h-3.5 w-3.5 text-slate-500" />
+                  <span>Morgen</span>
+                </span>
+                <span className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>{formatShortGermanDate(tomorrowStr)}</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </span>
+              </button>
 
-                  <div className="mb-0.5 grid grid-cols-7 text-center text-[9px] font-semibold uppercase text-slate-400">
-                    {WEEKDAY_HEADERS.map((wd) => (
-                      <div key={wd} className="py-0.5">
-                        {wd}
-                      </div>
-                    ))}
-                  </div>
+              <button
+                type="button"
+                onClick={() => setChosenDate(nextMondayStr)}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100"
+              >
+                <span className="flex items-center gap-2">
+                  <CalendarDays className="h-3.5 w-3.5 text-slate-500" />
+                  <span>Nächsten Montag</span>
+                </span>
+                <span className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>{formatShortGermanDate(nextMondayStr)}</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </span>
+              </button>
 
-                  <div className="grid grid-cols-7 gap-0.5 text-center">
-                    {calendarCells.map((cell) => {
-                      const isToday = cell.dateStr === todayStr;
-                      const isDefault = cell.dateStr === defaultDate;
-                      return (
-                        <button
-                          key={cell.dateStr}
-                          type="button"
-                          onClick={() => setChosenDate(cell.dateStr)}
-                          className={`font-mono-tabular mx-auto flex h-7 w-7 items-center justify-center rounded-md text-[11px] transition-colors ${
-                            isDefault
-                              ? 'bg-slate-900 font-bold text-white'
-                              : cell.inCurrentMonth
-                                ? 'text-slate-800 hover:bg-blue-100 hover:text-blue-700'
-                                : 'text-slate-400 hover:bg-slate-200/60'
-                          } ${
-                            isToday && !isDefault
-                              ? 'ring-1 ring-inset ring-blue-500 font-bold'
-                              : ''
-                          }`}
-                        >
-                          {cell.dayNum}
-                        </button>
-                      );
-                    })}
+              <div className="border-t border-slate-100 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowCustomPicker((v) => !v)}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100"
+                >
+                  <span className="flex items-center gap-2">
+                    <Calendar className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Datum wählen...</span>
+                  </span>
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                      showCustomPicker ? 'rotate-90' : ''
+                    }`}
+                  />
+                </button>
+
+                {showCustomPicker && (
+                  <div className="mt-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                    <div className="mb-2 flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => shiftCalMonth(-1)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
+                        aria-label="Vorheriger Monat"
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </button>
+                      <span className="text-xs font-bold text-slate-800">
+                        {MONTH_NAMES_FULL[calMonth]} {calYear}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => shiftCalMonth(1)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
+                        aria-label="Nächster Monat"
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="mb-1 grid grid-cols-7 text-center text-[10px] font-semibold uppercase text-slate-400">
+                      {WEEKDAY_HEADERS.map((wd) => (
+                        <div key={wd} className="py-0.5">
+                          {wd}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-0.5 text-center">
+                      {calendarCells.map((cell) => {
+                        const isToday = cell.dateStr === todayStr;
+                        const isDefault = cell.dateStr === defaultDate;
+                        return (
+                          <button
+                            key={cell.dateStr}
+                            type="button"
+                            onClick={() => setChosenDate(cell.dateStr)}
+                            className={`font-mono-tabular mx-auto flex h-8 w-8 items-center justify-center rounded-lg text-xs transition-colors ${
+                              isDefault
+                                ? 'bg-slate-900 font-bold text-white'
+                                : cell.inCurrentMonth
+                                  ? 'text-slate-800 hover:bg-blue-100 hover:text-blue-700'
+                                  : 'text-slate-400 hover:bg-slate-200/60'
+                            } ${
+                              isToday && !isDefault
+                                ? 'ring-1 ring-inset ring-blue-500 font-bold'
+                                : ''
+                            }`}
+                          >
+                            {cell.dayNum}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
-          </div>
-        </>
-      ) : (
-        <>
-          <div
-            onPointerDown={onDragHandlePointerDown}
-            className="mb-1.5 flex cursor-grab touch-none items-center justify-between gap-1 border-b border-slate-100 pb-1.5 select-none active:cursor-grabbing"
-          >
-            <button
-              type="button"
-              onClick={() => setChosenDate(null)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+          </>
+        ) : (
+          <>
+            <div
+              onPointerDown={onDragHandlePointerDown}
+              className="mb-2 flex cursor-grab touch-none items-center justify-between gap-1 border-b border-slate-100 pb-2 select-none active:cursor-grabbing"
             >
-              <ArrowLeft className="h-3 w-3" />
-              <span>Zurück</span>
-            </button>
-            <span className="truncate text-[11px] font-semibold text-slate-800">
-              {formatFullShortGermanDate(chosenDate)}
-            </span>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              aria-label="Schließen"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setChosenDate(null)}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Zurück</span>
+              </button>
+              <span className="truncate text-xs font-semibold text-slate-800">
+                {formatFullShortGermanDate(chosenDate)}
+              </span>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Schließen"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
           <div className="max-h-52 space-y-0.5 overflow-y-auto">
             <button
@@ -418,6 +445,8 @@ export const TodoMovePopover: React.FC<TodoMovePopoverProps> = ({
           </div>
         </>
       )}
-    </div>
+      </div>
+    </div>,
+    document.body
   );
 };

@@ -106,7 +106,7 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
       style={dragStyle}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="absolute left-0 top-full z-50 mt-1.5 w-72 rounded-2xl border border-slate-200 bg-white p-3 text-slate-900 shadow-2xl sm:w-80"
+      className="absolute left-0 top-full z-[110] mt-1.5 w-72 rounded-2xl border border-slate-200 bg-white p-3 text-slate-900 shadow-2xl sm:w-80"
     >
       {mode === 'days' && (
         <>
