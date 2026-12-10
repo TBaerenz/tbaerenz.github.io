@@ -156,6 +156,7 @@ create table if not exists public.todos (
   sort_order int not null default 0,
   priority int not null default 1,
   is_starred boolean not null default false,
+  is_birthday boolean not null default false,
   subtasks jsonb not null default '[]'::jsonb,
   recurrence_rule jsonb,
   created_at timestamptz not null default now(),
@@ -170,6 +171,7 @@ create table if not exists public.todos (
 alter table public.todos add column if not exists priority int not null default 1;
 alter table public.todos alter column priority set default 1;
 alter table public.todos add column if not exists is_starred boolean not null default false;
+alter table public.todos add column if not exists is_birthday boolean not null default false;
 alter table public.todos add column if not exists subtasks jsonb not null default '[]'::jsonb;
 
 create index if not exists idx_todos_user_event on public.todos(user_id, event_id, sort_order);

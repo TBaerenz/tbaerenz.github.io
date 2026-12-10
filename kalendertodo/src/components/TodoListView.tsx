@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {motion} from 'motion/react';
 import {
   ArrowRightLeft,
+  Cake,
   CalendarDays,
   Check,
   ChevronDown,
@@ -75,6 +76,7 @@ interface TodoListViewProps {
       priority?: TodoPriority;
       subtasks?: TodoSubtask[];
       is_starred?: boolean;
+      is_birthday?: boolean;
     }
   ) => Promise<void>;
   onToggleTodoSubtask: (
@@ -831,6 +833,30 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                               fill={row.todo.is_starred ? 'currentColor' : 'none'}
                             />
                           </button>
+
+                          {row.isLoose && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onUpdateTodoFields(row.todo.id, {
+                                  is_birthday: !row.todo.is_birthday,
+                                })
+                              }
+                              className={`rounded-lg p-1.5 transition-colors ${
+                                row.todo.is_birthday
+                                  ? 'bg-rose-50 text-rose-500 hover:bg-rose-100'
+                                  : 'text-slate-300 hover:bg-slate-200/70 hover:text-rose-500'
+                              }`}
+                              title={
+                                row.todo.is_birthday
+                                  ? 'Geburtstag entfernen'
+                                  : 'Als Geburtstag markieren'
+                              }
+                              aria-label="Als Geburtstag markieren"
+                            >
+                              <Cake className="h-4 w-4" />
+                            </button>
+                          )}
 
                           <button
                             type="button"

@@ -72,6 +72,7 @@ export interface TodoItem {
   sort_order: number;
   priority: TodoPriority;
   is_starred?: boolean;
+  is_birthday?: boolean;
   subtasks: TodoSubtask[];
   recurrence_rule: RecurrenceRule | null;
   created_at: string;

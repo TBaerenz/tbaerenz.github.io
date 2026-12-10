@@ -66,6 +66,7 @@ function writeCancelledEventsFallback(next: CancelledEventsFallback) {
 interface TodoExtraFallback {
   priority?: TodoPriority;
   is_starred?: boolean;
+  is_birthday?: boolean;
   subtasks?: TodoSubtask[];
 }
 
@@ -83,9 +84,14 @@ function readTodoExtrasFallback(): Record<string, TodoExtraFallback> {
 function writeTodoExtrasFallback(todoId: string, extra: TodoExtraFallback) {
   try {
     const current = readTodoExtrasFallback();
+    const cleaned: TodoExtraFallback = {};
+    if (typeof extra.priority === 'number') cleaned.priority = extra.priority;
+    if (typeof extra.is_starred === 'boolean') cleaned.is_starred = extra.is_starred;
+    if (typeof extra.is_birthday === 'boolean') cleaned.is_birthday = extra.is_birthday;
+    if (Array.isArray(extra.subtasks)) cleaned.subtasks = extra.subtasks;
     current[todoId] = {
       ...current[todoId],
-      ...extra,
+      ...cleaned,
     };
     localStorage.setItem(TODO_EXTRAS_FALLBACK_KEY, JSON.stringify(current));
   } catch {
@@ -130,6 +136,7 @@ function isMissingSchemaError(err: unknown): boolean {
       (message.includes('priority') ||
         message.includes('subtasks') ||
         message.includes('is_starred') ||
+        message.includes('is_birthday') ||
         message.includes('is_cancelled')))
   );
 }
@@ -147,6 +154,8 @@ function normalizeTodoRow(row: Record<string, unknown>, extras: Record<string, T
 
   const isStarred =
     typeof row.is_starred === 'boolean' ? row.is_starred : Boolean(extra?.is_starred);
+  const isBirthday =
+    typeof row.is_birthday === 'boolean' ? row.is_birthday : Boolean(extra?.is_birthday);
 
   const rawSubtasks = Array.isArray(row.subtasks)
     ? (row.subtasks as TodoSubtask[])
@@ -164,6 +173,7 @@ function normalizeTodoRow(row: Record<string, unknown>, extras: Record<string, T
     sort_order: typeof row.sort_order === 'number' ? row.sort_order : 0,
     priority: clampedPriority,
     is_starred: isStarred,
+    is_birthday: isBirthday,
     subtasks: rawSubtasks.map((s) => ({
       id: String(s.id || crypto.randomUUID()),
       title: String(s.title || ''),
@@ -212,6 +222,7 @@ export interface EventTodoDraft {
   due_date?: string | null;
   priority: TodoPriority;
   is_starred?: boolean;
+  is_birthday?: boolean;
   subtasks: TodoSubtask[];
   recurrence_rule: RecurrenceRule | null;
 }
@@ -369,6 +380,7 @@ export function usePlannerData() {
         todoRows.length > 0 &&
         (typeof todoRows[0].priority === 'undefined' ||
           !('is_starred' in todoRows[0]) ||
+          !('is_birthday' in todoRows[0]) ||
           !('subtasks' in todoRows[0]));
 
       // Load custom lists safely in separate try/catch so missing tables never break calendar
@@ -681,6 +693,7 @@ export function usePlannerData() {
       const resolvedDueDate = payload.recurrence_rule ? (td.due_date ?? null) : null;
       const priority = (td.priority === 3 ? 3 : td.priority === 2 ? 2 : 1) as TodoPriority;
       const isStarred = Boolean(td.is_starred);
+      const isBirthday = Boolean(td.is_birthday);
       const subtasks = td.subtasks ?? [];
 
       if (td.id) {
@@ -693,6 +706,7 @@ export function usePlannerData() {
             sort_order: i,
             priority,
             is_starred: isStarred,
+            is_birthday: isBirthday,
             subtasks,
             recurrence_rule: td.recurrence_rule,
           })
@@ -701,7 +715,12 @@ export function usePlannerData() {
 
         if (error && isMissingSchemaError(error)) {
           setSchemaNeedsMigration(true);
-          writeTodoExtrasFallback(td.id, {priority, is_starred: isStarred, subtasks});
+          writeTodoExtrasFallback(td.id, {
+            priority,
+            is_starred: isStarred,
+            is_birthday: isBirthday,
+            subtasks,
+          });
           const {error: retryErr} = await supabase
             .from('todos')
             .update({
@@ -730,6 +749,7 @@ export function usePlannerData() {
             sort_order: i,
             priority,
             is_starred: isStarred,
+            is_birthday: isBirthday,
             subtasks,
             recurrence_rule: td.recurrence_rule,
           })
@@ -753,7 +773,12 @@ export function usePlannerData() {
             .single();
           if (retryErr) throw retryErr;
           const newId = retryInserted.id as string;
-          writeTodoExtrasFallback(newId, {priority, is_starred: isStarred, subtasks});
+          writeTodoExtrasFallback(newId, {
+            priority,
+            is_starred: isStarred,
+            is_birthday: isBirthday,
+            subtasks,
+          });
           savedTodoIds.push(newId);
         } else if (error) {
           throw error;
@@ -1407,6 +1432,7 @@ export function usePlannerData() {
       sort_order: sortOrder,
       priority: normPriority,
       is_starred: isStarred,
+      is_birthday: false,
       subtasks,
       recurrence_rule: recurrenceRule,
     });
@@ -1429,6 +1455,7 @@ export function usePlannerData() {
       writeTodoExtrasFallback(inserted.id as string, {
         priority: normPriority,
         is_starred: isStarred,
+        is_birthday: false,
         subtasks,
       });
     } else if (error) {
@@ -1457,6 +1484,7 @@ export function usePlannerData() {
       sort_order: nextOrder,
       priority: normPriority,
       is_starred: isStarred,
+      is_birthday: false,
       subtasks,
       recurrence_rule: null,
     });
@@ -1479,6 +1507,7 @@ export function usePlannerData() {
       writeTodoExtrasFallback(inserted.id as string, {
         priority: normPriority,
         is_starred: isStarred,
+        is_birthday: false,
         subtasks,
       });
     } else if (error) {
@@ -1494,6 +1523,7 @@ export function usePlannerData() {
       priority?: TodoPriority;
       subtasks?: TodoSubtask[];
       is_starred?: boolean;
+      is_birthday?: boolean;
     }
   ) => {
     if (!supabase || !user) return;
@@ -1505,6 +1535,7 @@ export function usePlannerData() {
     if (typeof patch.title === 'string') dbPatch.title = patch.title.trim();
     if (typeof patch.priority === 'number') dbPatch.priority = patch.priority;
     if (typeof patch.is_starred === 'boolean') dbPatch.is_starred = patch.is_starred;
+    if (typeof patch.is_birthday === 'boolean') dbPatch.is_birthday = patch.is_birthday;
     if (Array.isArray(patch.subtasks)) dbPatch.subtasks = patch.subtasks;
 
     const {error} = await supabase
@@ -1518,6 +1549,7 @@ export function usePlannerData() {
       writeTodoExtrasFallback(todoId, {
         priority: patch.priority,
         is_starred: patch.is_starred,
+        is_birthday: patch.is_birthday,
         subtasks: patch.subtasks,
       });
       if (typeof patch.title === 'string') {

@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
+  Cake,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -123,6 +124,7 @@ interface DayViewProps {
       priority?: TodoPriority;
       subtasks?: TodoSubtask[];
       is_starred?: boolean;
+      is_birthday?: boolean;
     }
   ) => Promise<void>;
   onToggleTodoSubtask: (
@@ -207,6 +209,10 @@ export const DayView: React.FC<DayViewProps> = ({
   const looseTodos = useMemo(
     () => getLooseTodosForDate(allTodos, selectedDate),
     [allTodos, selectedDate]
+  );
+  const birthdayTodos = useMemo(
+    () => looseTodos.filter((t) => Boolean(t.is_birthday)),
+    [looseTodos]
   );
 
   const dayOccurrences = useMemo(
@@ -1337,6 +1343,17 @@ export const DayView: React.FC<DayViewProps> = ({
           <h2 className="ml-1 truncate text-sm font-semibold text-slate-900 sm:text-base">
             {formatGermanDateFull(selectedDate)}
           </h2>
+          {birthdayTodos.length > 0 && (
+            <span
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-rose-100 px-2.5 py-1 text-xs font-semibold text-rose-700 shadow-xs ring-1 ring-rose-300/80"
+              title={`Geburtstag: ${birthdayTodos.map((b) => b.title).join(', ')}`}
+            >
+              <Cake className="h-4 w-4 shrink-0 text-rose-600" />
+              <span className="hidden max-w-[180px] truncate sm:inline">
+                {birthdayTodos.map((b) => b.title).join(', ')}
+              </span>
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -1566,6 +1583,25 @@ export const DayView: React.FC<DayViewProps> = ({
                           className="h-3 w-3"
                           fill={todo.is_starred ? 'currentColor' : 'none'}
                         />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateTodoFields(todo.id, {is_birthday: !todo.is_birthday})
+                        }
+                        className={`rounded p-0.5 ${
+                          todo.is_birthday
+                            ? 'bg-rose-50 text-rose-500 hover:bg-rose-100'
+                            : 'text-slate-300 hover:bg-slate-100 hover:text-rose-500'
+                        }`}
+                        title={
+                          todo.is_birthday
+                            ? 'Geburtstag entfernen'
+                            : 'Als Geburtstag markieren'
+                        }
+                        aria-label="Als Geburtstag markieren"
+                      >
+                        <Cake className="h-3 w-3" />
                       </button>
                       <button
                         type="button"

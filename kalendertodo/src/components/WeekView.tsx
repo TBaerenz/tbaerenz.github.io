@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowRightLeft,
+  Cake,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -104,7 +105,12 @@ interface WeekViewProps {
   ) => Promise<void>;
   onUpdateTodoFields?: (
     todoId: string,
-    patch: {title?: string; is_starred?: boolean; priority?: TodoPriority}
+    patch: {
+      title?: string;
+      is_starred?: boolean;
+      is_birthday?: boolean;
+      priority?: TodoPriority;
+    }
   ) => Promise<void>;
   onOpenLooseTodoRecurrence?: (todo: TodoItem) => void;
   onOpenAttachment: (att: AttachmentItem) => void;
@@ -1108,6 +1114,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         {displayedDates.map((dateStr, dayIndex) => {
           const isToday = dateStr === todayStr;
           const looseForDay = getLooseTodosForDate(allTodos, dateStr);
+          const birthdayTodosForDay = looseForDay.filter((t) => Boolean(t.is_birthday));
           const dayOccs = occurrencesByDate.get(dateStr) || [];
           const openCount = looseForDay.filter(
             (t) => !isTodoCompletedOnDate(completions, t.id, dateStr)
@@ -1144,31 +1151,52 @@ export const WeekView: React.FC<WeekViewProps> = ({
                 </span>
               </button>
 
-              {/* Lose Tages-To-Dos indicator */}
-              <button
-                type="button"
-                data-week-popover-trigger="true"
-                onClick={() => {
-                  setOpenLooseDay(isLooseOpen ? null : dateStr);
-                  setLooseInput('');
-                  setAssignPickerTodoId(null);
-                  setPopout(null);
-                  setQuickAdd(null);
-                }}
-                className={`inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[10px] font-medium transition-colors sm:px-1.5 sm:py-1 sm:text-[11px] ${
-                  looseForDay.length > 0
-                    ? openCount > 0
-                      ? 'bg-slate-200/75 text-slate-800 hover:bg-slate-300/70'
-                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                    : 'text-slate-400 hover:bg-slate-200/50 hover:text-slate-600'
-                }`}
-                title="Lose Tages-To-Dos"
-              >
-                <ListTodo className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
-                {looseForDay.length > 0 && (
-                  <span className="font-mono-tabular">{openCount}</span>
+              <div className="flex shrink-0 items-center gap-1">
+                {birthdayTodosForDay.length > 0 && (
+                  <button
+                    type="button"
+                    data-week-popover-trigger="true"
+                    onClick={() => {
+                      setOpenLooseDay(isLooseOpen ? null : dateStr);
+                      setLooseInput('');
+                      setAssignPickerTodoId(null);
+                      setPopout(null);
+                      setQuickAdd(null);
+                    }}
+                    className="inline-flex shrink-0 items-center justify-center rounded-full bg-rose-100 p-1 text-rose-600 shadow-xs ring-1 ring-rose-300/80 transition-transform hover:scale-110 hover:bg-rose-200"
+                    title={`Geburtstag: ${birthdayTodosForDay.map((b) => b.title).join(', ')}`}
+                    aria-label={`Geburtstag: ${birthdayTodosForDay.map((b) => b.title).join(', ')}`}
+                  >
+                    <Cake className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                  </button>
                 )}
-              </button>
+
+                {/* Lose Tages-To-Dos indicator */}
+                <button
+                  type="button"
+                  data-week-popover-trigger="true"
+                  onClick={() => {
+                    setOpenLooseDay(isLooseOpen ? null : dateStr);
+                    setLooseInput('');
+                    setAssignPickerTodoId(null);
+                    setPopout(null);
+                    setQuickAdd(null);
+                  }}
+                  className={`inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[10px] font-medium transition-colors sm:px-1.5 sm:py-1 sm:text-[11px] ${
+                    looseForDay.length > 0
+                      ? openCount > 0
+                        ? 'bg-slate-200/75 text-slate-800 hover:bg-slate-300/70'
+                        : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                      : 'text-slate-400 hover:bg-slate-200/50 hover:text-slate-600'
+                  }`}
+                  title="Lose Tages-To-Dos"
+                >
+                  <ListTodo className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                  {looseForDay.length > 0 && (
+                    <span className="font-mono-tabular">{openCount}</span>
+                  )}
+                </button>
+              </div>
 
               {/* Loose Day Todos Popover */}
               {isLooseOpen && (
@@ -1266,26 +1294,49 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               )}
 
                               {onUpdateTodoFields && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void onUpdateTodoFields(todo.id, {
-                                      is_starred: !todo.is_starred,
-                                    })
-                                  }
-                                  className={`shrink-0 rounded p-1 ${
-                                    todo.is_starred
-                                      ? 'text-amber-500 hover:bg-amber-50'
-                                      : 'text-slate-300 hover:bg-slate-200/70 hover:text-amber-500'
-                                  }`}
-                                  title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
-                                  aria-label="Stern umschalten"
-                                >
-                                  <Star
-                                    className="h-3 w-3"
-                                    fill={todo.is_starred ? 'currentColor' : 'none'}
-                                  />
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void onUpdateTodoFields(todo.id, {
+                                        is_starred: !todo.is_starred,
+                                      })
+                                    }
+                                    className={`shrink-0 rounded p-1 ${
+                                      todo.is_starred
+                                        ? 'text-amber-500 hover:bg-amber-50'
+                                        : 'text-slate-300 hover:bg-slate-200/70 hover:text-amber-500'
+                                    }`}
+                                    title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                                    aria-label="Stern umschalten"
+                                  >
+                                    <Star
+                                      className="h-3 w-3"
+                                      fill={todo.is_starred ? 'currentColor' : 'none'}
+                                    />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void onUpdateTodoFields(todo.id, {
+                                        is_birthday: !todo.is_birthday,
+                                      })
+                                    }
+                                    className={`shrink-0 rounded p-1 ${
+                                      todo.is_birthday
+                                        ? 'bg-rose-50 text-rose-500 hover:bg-rose-100'
+                                        : 'text-slate-300 hover:bg-slate-200/70 hover:text-rose-500'
+                                    }`}
+                                    title={
+                                      todo.is_birthday
+                                        ? 'Geburtstag entfernen'
+                                        : 'Als Geburtstag markieren'
+                                    }
+                                    aria-label="Als Geburtstag markieren"
+                                  >
+                                    <Cake className="h-3 w-3" />
+                                  </button>
+                                </>
                               )}
 
                               {onOpenLooseTodoRecurrence && (
