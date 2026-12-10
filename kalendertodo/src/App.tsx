@@ -561,7 +561,9 @@ export default function App() {
             {viewMode === 'day' && (
               <DayView
                 selectedDate={selectedDate}
-                onSelectDate={(dateStr) => navigateTo({selectedDate: dateStr})}
+                onSelectDate={(dateStr) =>
+                  navigateTo({selectedDate: dateStr, focusedOccurrenceKey: null})
+                }
                 focusedOccurrenceKey={focusedOccurrenceKey}
                 onFocusOccurrence={handleFocusOccurrence}
                 highlightedLooseTodoId={highlightedLooseTodoId}

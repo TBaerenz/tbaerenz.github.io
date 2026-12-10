@@ -279,7 +279,23 @@ export const WeekView: React.FC<WeekViewProps> = ({
     [weekDates, weekDaysCount]
   );
 
-  const todayStr = toLocalDateStr(new Date());
+  const [nowTime, setNowTime] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    const refreshNow = () => setNowTime(new Date());
+    const intervalId = window.setInterval(refreshNow, 30_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshNow();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  const todayStr = toLocalDateStr(nowTime);
+  const nowMinutes = nowTime.getHours() * 60 + nowTime.getMinutes();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const gridBodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -1645,6 +1661,21 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     />
                   </div>
                 ))}
+
+                {/* Current Time Red Line */}
+                {isToday && (
+                  <div
+                    className="pointer-events-none absolute left-0 right-0 z-30 flex items-center"
+                    style={{
+                      top: (nowMinutes / 60) * hourHeight,
+                      transform: 'translateY(-50%)',
+                    }}
+                    aria-hidden="true"
+                  >
+                    <span className="-ml-1 h-2 w-2 shrink-0 rounded-full bg-red-500 shadow-xs" />
+                    <div className="h-[1.5px] flex-1 bg-red-500" />
+                  </div>
+                )}
 
                 {/* Drag-to-Create Preview Box */}
                 {drag && drag.mode === 'create' && drag.dayIndex === dayIndex && (

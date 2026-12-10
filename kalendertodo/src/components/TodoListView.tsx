@@ -31,6 +31,7 @@ import {
   formatDayNumber,
   formatGermanDateFull,
   formatWeekdayShort,
+  minutesToTimeStr,
   parseLocalDate,
   toLocalDateStr,
 } from '../utils/date';
@@ -46,6 +47,9 @@ import {
 } from '../utils/recurrence';
 
 type ScopeMode = 'day' | 'multi' | 'range' | 'all';
+type SortMode = 'chronological' | 'priority';
+
+const TODO_SORT_STORAGE_KEY = 'kalendertodo-todolist-sort';
 
 interface TodoListViewProps {
   selectedDate: string;
@@ -107,6 +111,42 @@ interface UnifiedTodoRow {
   colorHex: string;
   isLoose: boolean;
   isRecurringContext: boolean;
+  sortMinutes: number | null;
+  timeLabel: string | null;
+  isUndated?: boolean;
+}
+
+function timeStrToMinutes(timeStr?: string | null): number | null {
+  if (!timeStr) return null;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+function compareRowsChronological(a: UnifiedTodoRow, b: UnifiedTodoRow): number {
+  const aUndated = a.isUndated ? 1 : 0;
+  const bUndated = b.isUndated ? 1 : 0;
+  if (aUndated !== bUndated) return aUndated - bUndated;
+
+  if (a.dateStr !== b.dateStr) {
+    return a.dateStr.localeCompare(b.dateStr);
+  }
+
+  const aUntimed = a.sortMinutes === null ? 1 : 0;
+  const bUntimed = b.sortMinutes === null ? 1 : 0;
+  if (aUntimed !== bUntimed) return aUntimed - bUntimed;
+
+  if (a.sortMinutes !== null && b.sortMinutes !== null && a.sortMinutes !== b.sortMinutes) {
+    return a.sortMinutes - b.sortMinutes;
+  }
+
+  const orderDiff = (a.todo.sort_order ?? 0) - (b.todo.sort_order ?? 0);
+  if (orderDiff !== 0) return orderDiff;
+
+  return (a.todo.created_at || '').localeCompare(b.todo.created_at || '');
 }
 
 function buildDateSequence(startStr: string, endStr: string, maxDays = 180): string[] {
@@ -162,6 +202,26 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
       // ignore
     }
   }, [scopeMode]);
+
+  const [sortMode, setSortMode] = useState<SortMode>(() => {
+    try {
+      const saved = localStorage.getItem(TODO_SORT_STORAGE_KEY);
+      if (saved === 'chronological' || saved === 'priority') {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'priority';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TODO_SORT_STORAGE_KEY, sortMode);
+    } catch {
+      // ignore
+    }
+  }, [sortMode]);
 
   const [multiDaysCount, setMultiDaysCount] = useState<3 | 7 | 14>(7);
   const [rangeStart, setRangeStart] = useState<string>(selectedDate);
@@ -343,6 +403,8 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
         const subMap = new Map(occ.subEvents.map((s) => [s.id, s]));
         for (const t of occ.todos) {
           const sub = t.sub_event_id ? subMap.get(t.sub_event_id) : null;
+          const subStartMinutes = sub?.start_time ? timeStrToMinutes(sub.start_time) : null;
+          const sortMinutes = subStartMinutes !== null ? subStartMinutes : occ.startMinutes;
           list.push({
             rowKey: `${d}::${occ.occurrenceKey}::${t.id}`,
             todo: t,
@@ -353,6 +415,8 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
             colorHex: occ.colorHex,
             isLoose: false,
             isRecurringContext: Boolean(occ.isRecurring && !t.due_date),
+            sortMinutes,
+            timeLabel: minutesToTimeStr(sortMinutes),
           });
         }
       }
@@ -369,6 +433,8 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           colorHex: '#475569',
           isLoose: true,
           isRecurringContext: Boolean(t.recurrence_rule),
+          sortMinutes: null,
+          timeLabel: null,
         });
       }
     }
@@ -386,6 +452,9 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           colorHex: '#475569',
           isLoose: true,
           isRecurringContext: Boolean(t.recurrence_rule),
+          sortMinutes: null,
+          timeLabel: null,
+          isUndated: true,
         });
       }
     }
@@ -404,24 +473,60 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
     isTodoCompletedOnDate(completions, r.todo.id, r.dateStr)
   ).length;
 
-  const groupedByDate = useMemo(() => {
-    const groups: Array<{dateStr: string; items: UnifiedTodoRow[]}> = [];
+  const displayGroups = useMemo(() => {
+    const comparePriority = (a: UnifiedTodoRow, b: UnifiedTodoRow) => {
+      const p = compareTodosByPriority(a.todo, b.todo);
+      if (p !== 0) return p;
+      return compareRowsChronological(a, b);
+    };
+
+    if (sortMode === 'priority' && scopeMode !== 'day') {
+      return [
+        {
+          groupKey: 'priority-all',
+          dateStr: selectedDate,
+          isUndated: false,
+          showDateHeader: false,
+          showRowDateBadge: true,
+          items: [...filteredRows].sort(comparePriority),
+        },
+      ];
+    }
+
+    const groups: Array<{
+      groupKey: string;
+      dateStr: string;
+      isUndated: boolean;
+      showDateHeader: boolean;
+      showRowDateBadge: boolean;
+      items: UnifiedTodoRow[];
+    }> = [];
     const map = new Map<string, UnifiedTodoRow[]>();
     for (const r of filteredRows) {
-      const arr = map.get(r.dateStr);
+      const gKey = r.isUndated ? '__undated__' : r.dateStr;
+      const arr = map.get(gKey);
       if (arr) {
         arr.push(r);
       } else {
         const next = [r];
-        map.set(r.dateStr, next);
-        groups.push({dateStr: r.dateStr, items: next});
+        map.set(gKey, next);
+        groups.push({
+          groupKey: gKey,
+          dateStr: r.dateStr,
+          isUndated: Boolean(r.isUndated),
+          showDateHeader: scopeMode !== 'day',
+          showRowDateBadge: false,
+          items: next,
+        });
       }
     }
+    const sorter =
+      sortMode === 'chronological' ? compareRowsChronological : comparePriority;
     for (const g of groups) {
-      g.items.sort((a, b) => compareTodosByPriority(a.todo, b.todo));
+      g.items.sort(sorter);
     }
     return groups;
-  }, [filteredRows]);
+  }, [filteredRows, sortMode, scopeMode, selectedDate]);
 
   const headingLabel = useMemo(() => {
     if (scopeMode === 'day') return formatGermanDateFull(selectedDate);
@@ -498,6 +603,35 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="flex items-center gap-0.5 rounded-lg bg-slate-200/70 p-1"
+              role="group"
+              aria-label="Sortierung"
+            >
+              <button
+                type="button"
+                onClick={() => setSortMode('chronological')}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                  sortMode === 'chronological'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Chronologisch
+              </button>
+              <button
+                type="button"
+                onClick={() => setSortMode('priority')}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                  sortMode === 'priority'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Nach Priorität
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setStarredOnly((v) => !v)}
@@ -666,9 +800,8 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-slate-200">
-              {groupedByDate.map((group) => {
-                const dayOccs = occurrencesByDate.get(group.dateStr) || [];
-                const showDateHeader = scopeMode !== 'day';
+              {displayGroups.map((group) => {
+                const isDoneExpanded = expandedDoneDates.has(group.groupKey);
 
                 const openRows = group.items.filter(
                   (r) => !isTodoCompletedOnDate(completions, r.todo.id, r.dateStr)
@@ -676,9 +809,9 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                 const doneRows = group.items.filter((r) =>
                   isTodoCompletedOnDate(completions, r.todo.id, r.dateStr)
                 );
-                const isDoneExpanded = expandedDoneDates.has(group.dateStr);
 
                 const renderTodoRow = (row: UnifiedTodoRow) => {
+                  const dayOccs = occurrencesByDate.get(row.dateStr) || [];
                   const done = isTodoCompletedOnDate(
                     completions,
                     row.todo.id,
@@ -770,6 +903,28 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                               </div>
 
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                                {group.showRowDateBadge && (
+                                  <>
+                                    <span className="font-medium text-slate-700">
+                                      {row.isUndated
+                                        ? 'Ohne Datum'
+                                        : `${formatWeekdayShort(row.dateStr)}, ${formatDayNumber(
+                                            row.dateStr
+                                          )}. ${new Intl.DateTimeFormat('de-DE', {
+                                            month: 'short',
+                                          }).format(parseLocalDate(row.dateStr))}`}
+                                    </span>
+                                    <span aria-hidden="true">·</span>
+                                  </>
+                                )}
+                                {row.timeLabel && (
+                                  <>
+                                    <span className="font-mono-tabular font-medium text-slate-600">
+                                      {row.timeLabel}
+                                    </span>
+                                    <span aria-hidden="true">·</span>
+                                  </>
+                                )}
                                 <span className="truncate">{row.sourceLabel}</span>
                                 {row.subLabel && (
                                   <>
@@ -1133,15 +1288,21 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                 };
 
                 return (
-                  <div key={group.dateStr} className="divide-y divide-slate-100">
-                    {showDateHeader && (
+                  <div key={group.groupKey} className="divide-y divide-slate-100">
+                    {group.showDateHeader && (
                       <div className="flex items-center justify-between bg-slate-50/90 px-4 py-2 text-xs font-semibold text-slate-600">
                         <span>
-                          {formatWeekdayShort(group.dateStr)}, {formatDayNumber(group.dateStr)}.{' '}
-                          {new Intl.DateTimeFormat('de-DE', {
-                            month: 'long',
-                            year: 'numeric',
-                          }).format(parseLocalDate(group.dateStr))}
+                          {group.isUndated ? (
+                            'Ohne Datum'
+                          ) : (
+                            <>
+                              {formatWeekdayShort(group.dateStr)}, {formatDayNumber(group.dateStr)}.{' '}
+                              {new Intl.DateTimeFormat('de-DE', {
+                                month: 'long',
+                                year: 'numeric',
+                              }).format(parseLocalDate(group.dateStr))}
+                            </>
+                          )}
                         </span>
                         <span className="font-mono-tabular text-[11px] font-medium text-slate-400">
                           {group.items.length}
@@ -1158,8 +1319,8 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                           onClick={() =>
                             setExpandedDoneDates((prev) => {
                               const next = new Set(prev);
-                              if (next.has(group.dateStr)) next.delete(group.dateStr);
-                              else next.add(group.dateStr);
+                              if (next.has(group.groupKey)) next.delete(group.groupKey);
+                              else next.add(group.groupKey);
                               return next;
                             })
                           }

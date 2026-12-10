@@ -114,7 +114,11 @@ export function getRelativeLuminance(hex: string): number {
  * Automatically calculates main event surface + lighter shade for To-Dos & Attachments
  * from a single category or custom color wheel hex.
  */
-export function computeEventTheme(hex: string, overlapLightenSteps = 0): EventColorTheme {
+export function computeEventTheme(
+  hex: string,
+  overlapLightenSteps = 0,
+  darkMode = false
+): EventColorTheme {
   const validHex = /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.toUpperCase() : '#2563EB';
   const hsl = hexToHsl(validHex);
 
@@ -152,7 +156,11 @@ export function computeEventTheme(hex: string, overlapLightenSteps = 0): EventCo
     lightText,
     tabBg: hslToHex(hsl.h, clamp(mainS * 0.85, 25, 82), 87),
     tabText: hslToHex(hsl.h, clamp(mainS * 0.95, 35, 85), 24),
-    connectorStroke: hslToHex(hsl.h, clamp(mainS * 0.8, 30, 80), 62),
+    connectorStroke: hslToHex(
+      hsl.h,
+      clamp(mainS * (darkMode ? 0.88 : 0.8), darkMode ? 38 : 30, darkMode ? 88 : 80),
+      darkMode ? 72 : 62
+    ),
   };
 }
 

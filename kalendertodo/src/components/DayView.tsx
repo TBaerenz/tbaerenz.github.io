@@ -207,7 +207,23 @@ export const DayView: React.FC<DayViewProps> = ({
   onOpenAttachment,
   darkMode = false,
 }) => {
-  const todayStr = toLocalDateStr(new Date());
+  const [nowTime, setNowTime] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    const refreshNow = () => setNowTime(new Date());
+    const intervalId = window.setInterval(refreshNow, 30_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshNow();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  const todayStr = toLocalDateStr(nowTime);
+  const nowMinutes = nowTime.getHours() * 60 + nowTime.getMinutes();
   const looseTodos = useMemo(
     () => getLooseTodosForDate(allTodos, selectedDate),
     [allTodos, selectedDate]
@@ -337,7 +353,13 @@ export const DayView: React.FC<DayViewProps> = ({
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
 
   const [looseInput, setLooseInput] = useState('');
-  const [isSplitLayout, setIsSplitLayout] = useState<boolean>(false);
+  const [isSplitLayout, setIsSplitLayout] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const wide = window.innerWidth >= 768;
+    const landscapeMobile =
+      window.innerWidth > window.innerHeight && window.innerWidth >= 560;
+    return wide || landscapeMobile;
+  });
 
   const [createDrag, setCreateDrag] = useState<{
     startMinutes: number;
@@ -576,15 +598,26 @@ export const DayView: React.FC<DayViewProps> = ({
     flushInlineDrafts,
   ]);
 
+  const effectiveFocusedOccurrenceKey = useMemo(() => {
+    if (!focusedOccurrenceKey) return null;
+    return dayOccurrences.some((o) => o.occurrenceKey === focusedOccurrenceKey)
+      ? focusedOccurrenceKey
+      : null;
+  }, [focusedOccurrenceKey, dayOccurrences]);
+
   const orderedRightOccurrences = useMemo(
     () =>
-      focusedOccurrenceKey
+      effectiveFocusedOccurrenceKey
         ? [
-            ...dayOccurrences.filter((o) => o.occurrenceKey === focusedOccurrenceKey),
-            ...dayOccurrences.filter((o) => o.occurrenceKey !== focusedOccurrenceKey),
+            ...dayOccurrences.filter(
+              (o) => o.occurrenceKey === effectiveFocusedOccurrenceKey
+            ),
+            ...dayOccurrences.filter(
+              (o) => o.occurrenceKey !== effectiveFocusedOccurrenceKey
+            ),
           ]
         : dayOccurrences,
-    [dayOccurrences, focusedOccurrenceKey]
+    [dayOccurrences, effectiveFocusedOccurrenceKey]
   );
 
   const rightCards = useMemo<RightColumnCard[]>(() => {
@@ -678,7 +711,11 @@ export const DayView: React.FC<DayViewProps> = ({
         Math.min(canvasRect.height - 2, cRect.top + cRect.height / 2 - canvasRect.top)
       );
 
-      const theme = computeEventTheme(card.occurrence.colorHex);
+      const theme = computeEventTheme(
+        card.occurrence.colorHex,
+        card.occurrence.sameColorOverlapDepth,
+        darkMode
+      );
       nextLines.push({
         id: card.itemId,
         x1,
@@ -687,13 +724,13 @@ export const DayView: React.FC<DayViewProps> = ({
         y2,
         color: theme.connectorStroke,
         highlighted:
-          focusedOccurrenceKey === null ||
-          focusedOccurrenceKey === card.occurrence.occurrenceKey,
+          effectiveFocusedOccurrenceKey === null ||
+          effectiveFocusedOccurrenceKey === card.occurrence.occurrenceKey,
       });
     }
 
     setLines(nextLines);
-  }, [isSplitLayout, rightCards, focusedOccurrenceKey]);
+  }, [isSplitLayout, rightCards, effectiveFocusedOccurrenceKey, darkMode]);
 
   const syncRafRef = useRef<number | null>(null);
   const syncUntilRef = useRef<number>(0);
@@ -717,7 +754,18 @@ export const DayView: React.FC<DayViewProps> = ({
 
   useLayoutEffect(() => {
     scheduleLinesSync(520);
-  }, [scheduleLinesSync, hourHeight, expandedTodoIds, expandedDoneEventKeys, allTodos, completions]);
+  }, [
+    scheduleLinesSync,
+    isSplitLayout,
+    selectedDate,
+    dayOccurrences,
+    darkMode,
+    hourHeight,
+    expandedTodoIds,
+    expandedDoneEventKeys,
+    allTodos,
+    completions,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -734,6 +782,7 @@ export const DayView: React.FC<DayViewProps> = ({
     const scroller = timelineScrollRef.current;
     const rightCol = rightColumnRef.current;
     const canvasEl = splitCanvasRef.current;
+    const leftTimelineEl = timelineLeftRef.current;
     scroller?.addEventListener('scroll', onResize, {passive: true});
     rightCol?.addEventListener('scroll', onResize, {passive: true});
 
@@ -742,6 +791,7 @@ export const DayView: React.FC<DayViewProps> = ({
       ro = new ResizeObserver(() => scheduleLinesSync(250));
       if (rightCol) ro.observe(rightCol);
       if (canvasEl) ro.observe(canvasEl);
+      if (leftTimelineEl) ro.observe(leftTimelineEl);
     }
 
     return () => {
@@ -750,7 +800,7 @@ export const DayView: React.FC<DayViewProps> = ({
       rightCol?.removeEventListener('scroll', onResize);
       ro?.disconnect();
     };
-  }, [recomputeLines, scheduleLinesSync]);
+  }, [recomputeLines, scheduleLinesSync, isSplitLayout]);
 
   const yToMinutes = useCallback(
     (clientY: number): number => {
@@ -1359,7 +1409,7 @@ export const DayView: React.FC<DayViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {focusedOccurrenceKey && (
+          {effectiveFocusedOccurrenceKey && (
             <button
               type="button"
               onClick={() => onFocusOccurrence(null)}
@@ -1669,8 +1719,8 @@ export const DayView: React.FC<DayViewProps> = ({
                   d={d}
                   fill="none"
                   stroke={ln.color}
-                  strokeWidth={ln.highlighted ? 1.8 : 1}
-                  strokeOpacity={ln.highlighted ? 0.85 : 0.25}
+                  strokeWidth={ln.highlighted ? (darkMode ? 2 : 1.8) : darkMode ? 1.25 : 1}
+                  strokeOpacity={ln.highlighted ? (darkMode ? 0.95 : 0.85) : darkMode ? 0.42 : 0.25}
                 />
               );
             })}
@@ -1802,6 +1852,21 @@ export const DayView: React.FC<DayViewProps> = ({
                 </div>
               ))}
 
+              {/* Current Time Red Line */}
+              {selectedDate === todayStr && (
+                <div
+                  className="pointer-events-none absolute left-0 right-3 z-30 flex items-center"
+                  style={{
+                    top: (nowMinutes / 60) * hourHeight,
+                    transform: 'translateY(-50%)',
+                  }}
+                  aria-hidden="true"
+                >
+                  <span className="-ml-1 h-2 w-2 shrink-0 rounded-full bg-red-500 shadow-xs" />
+                  <div className="h-[1.5px] flex-1 bg-red-500" />
+                </div>
+              )}
+
               {/* Drag-to-Create Preview */}
               {createDrag && (
                 <div
@@ -1893,10 +1958,10 @@ export const DayView: React.FC<DayViewProps> = ({
                     : '#94A3B8'
                   : theme.surfaceMutedText;
 
-                const isFocused = focusedOccurrenceKey === occ.occurrenceKey;
+                const isFocused = effectiveFocusedOccurrenceKey === occ.occurrenceKey;
                 const isDimmed =
-                  focusedOccurrenceKey !== null &&
-                  focusedOccurrenceKey !== occ.occurrenceKey;
+                  effectiveFocusedOccurrenceKey !== null &&
+                  effectiveFocusedOccurrenceKey !== occ.occurrenceKey;
 
                 const tabItems = [
                   ...[...occ.todos]
@@ -3097,8 +3162,8 @@ export const DayView: React.FC<DayViewProps> = ({
               ) => {
                 const theme = computeEventTheme(occ.colorHex);
                 const isDimmed =
-                  focusedOccurrenceKey !== null &&
-                  focusedOccurrenceKey !== occ.occurrenceKey;
+                  effectiveFocusedOccurrenceKey !== null &&
+                  effectiveFocusedOccurrenceKey !== occ.occurrenceKey;
                 const isBeingDragged = draggingTodoId === todo.id;
                 const isExpanded = expandedTodoIds.has(todo.id);
                 const subtasks = todo.subtasks || [];
@@ -3404,8 +3469,8 @@ export const DayView: React.FC<DayViewProps> = ({
                     }) => {
                       const theme = computeEventTheme(occ.colorHex);
                       const isDimmed =
-                        focusedOccurrenceKey !== null &&
-                        focusedOccurrenceKey !== occ.occurrenceKey;
+                        effectiveFocusedOccurrenceKey !== null &&
+                        effectiveFocusedOccurrenceKey !== occ.occurrenceKey;
                       const isDoneExpanded = expandedDoneEventKeys.has(occ.occurrenceKey);
                       const showTierDividers =
                         openTodos.length > 0 &&

@@ -35,9 +35,12 @@ html.dark body {
 }
 
 html.dark .bg-slate-50,
-html.dark [class~="bg-slate-50/40"],
 html.dark [class~="bg-slate-50/50"] {
   background-color: #0b1220;
+}
+
+html.dark [class~="bg-slate-50/40"] {
+  background-color: rgba(11, 18, 32, 0.45);
 }
 
 html.dark [class~="bg-slate-50/60"],
