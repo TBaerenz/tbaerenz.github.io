@@ -49,6 +49,7 @@ import {
   compareTodosByPriority,
   computeArrowMoveWithPriority,
   computeDropReorderWithPriority,
+  computeTabPacking,
   getLooseTodosForDate,
   getPriorityMeta,
   isSubtaskCompletedOnDate,
@@ -1867,12 +1868,20 @@ export const DayView: React.FC<DayViewProps> = ({
                 const isEditingTitle = editingTitleOccKey === occ.occurrenceKey;
                 const isEditingTime = editingTimeOccKey === occ.occurrenceKey;
                 const isEditingCat = editingCatOccKey === occ.occurrenceKey;
+                const isInlineEditing = isEditingTime || isEditingCat;
                 const isEventDropTarget =
                   dropTarget?.type === 'event' &&
                   dropTarget.occurrenceKey === occ.occurrenceKey;
 
+                const tabPacking = computeTabPacking(
+                  heightPx,
+                  tabItems.length + 1,
+                  isCompact ? 16 : 22,
+                  3
+                );
+
                 const cardZIndex =
-                  isInlineSubOpen || isEditingTime || isEditingCat
+                  isInlineSubOpen || isInlineEditing
                     ? 50
                     : isFocused
                       ? 35
@@ -2029,7 +2038,8 @@ export const DayView: React.FC<DayViewProps> = ({
                     } ${isBeingMoved ? 'opacity-35' : occ.isCancelled ? 'opacity-70' : isDimmed ? 'opacity-55' : ''}`}
                     style={{
                       top: topPx,
-                      height: heightPx,
+                      height: isInlineEditing ? 'auto' : heightPx,
+                      minHeight: heightPx,
                       left: `calc(${occ.layoutLeftPct}% + 8px)`,
                       width: `calc(${occ.layoutWidthPct}% - 26px)`,
                       zIndex: cardZIndex,
@@ -2121,10 +2131,17 @@ export const DayView: React.FC<DayViewProps> = ({
                           setMobileOverlayOccKey(occ.occurrenceKey);
                         }
                       }}
-                      className={`relative flex h-full w-full cursor-grab flex-col overflow-hidden rounded-xl border shadow-xs transition-shadow hover:shadow-md active:cursor-grabbing ${
-                        isCompact ? 'justify-center px-2.5 py-0.5' : 'px-3 py-1.5'
+                      className={`relative flex w-full cursor-grab flex-col overflow-hidden rounded-xl border shadow-xs transition-shadow hover:shadow-md active:cursor-grabbing ${
+                        isInlineEditing
+                          ? 'min-h-full shadow-xl ring-2 ring-slate-900/20'
+                          : 'h-full'
+                      } ${
+                        isCompact && !isInlineEditing
+                          ? 'justify-center px-2.5 py-0.5'
+                          : 'px-3 py-1.5'
                       }`}
                       style={{
+                        minHeight: heightPx,
                         backgroundColor: cardSurfaceBg,
                         borderColor: cardSurfaceBorder,
                         color: cardSurfaceText,
@@ -2132,7 +2149,11 @@ export const DayView: React.FC<DayViewProps> = ({
                     >
                       {/* Row 1: Category dot + inline editable Title + inline meta when compact + action buttons */}
                       <div className="flex w-full items-center justify-between gap-1.5">
-                        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+                        <div
+                          className={`flex min-w-0 flex-1 items-center gap-1.5 ${
+                            isCompact && isEditingTime ? 'flex-wrap' : 'overflow-hidden'
+                          }`}
+                        >
                           {isCompact && (
                             <span
                               onClick={(e) => {
@@ -2193,33 +2214,88 @@ export const DayView: React.FC<DayViewProps> = ({
 
                           {isCompact && !isEditingTitle && (
                             <>
-                              <span
-                                onClick={(e) => {
-                                  if (suppressNextEventClickRef.current) return;
-                                  e.stopPropagation();
-                                  setEditingCatOccKey(null);
-                                  setEditingTitleOccKey(null);
-                                  setEditingStartVal(minutesToTimeStr(occ.startMinutes));
-                                  setEditingEndVal(
-                                    minutesToTimeStr(occ.endMinutes) === '24:00'
-                                      ? '23:59'
-                                      : minutesToTimeStr(occ.endMinutes)
-                                  );
-                                  setEditingTimeOccKey(occ.occurrenceKey);
-                                }}
-                                data-day-popover-trigger="true"
-                                className="font-mono-tabular cursor-pointer truncate rounded px-0.5 text-[11px] hover:bg-black/10"
-                                style={{
-                                  color: cardMutedText,
-                                  flex: '0 1000 auto',
-                                  minWidth: 0,
-                                }}
-                                title="Klicken: Uhrzeit ändern"
-                              >
-                                {minutesToTimeStr(occ.startMinutes)}–
-                                {minutesToTimeStr(endMins)}
-                              </span>
-                              {occ.todos.length > 0 && (
+                              {isEditingTime ? (
+                                <span
+                                  data-no-drag="true"
+                                  data-day-popover="true"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="inline-flex items-center gap-1 rounded-md bg-white/95 px-1.5 py-0.5 text-[11px] text-slate-900 shadow-xs"
+                                >
+                                  <ClockTimePicker
+                                    compact
+                                    hideIcon
+                                    value={editingStartVal}
+                                    onChange={(nextStart) => {
+                                      setEditingStartVal(nextStart);
+                                      if (nextStart && editingEndVal && editingEndVal > nextStart) {
+                                        onMoveOrResize(
+                                          occ.event,
+                                          occ.originalDate,
+                                          dateAndTimeToIso(occ.displayDate, nextStart),
+                                          dateAndTimeToIso(occ.displayDate, editingEndVal)
+                                        );
+                                      }
+                                    }}
+                                    ariaLabel="Startzeit"
+                                    className="!border-slate-300 !px-1.5 !py-0.5 !text-[11px]"
+                                  />
+                                  <span className="text-slate-400">–</span>
+                                  <ClockTimePicker
+                                    compact
+                                    hideIcon
+                                    value={editingEndVal}
+                                    onChange={(nextEnd) => {
+                                      setEditingEndVal(nextEnd);
+                                      if (editingStartVal && nextEnd && nextEnd > editingStartVal) {
+                                        onMoveOrResize(
+                                          occ.event,
+                                          occ.originalDate,
+                                          dateAndTimeToIso(occ.displayDate, editingStartVal),
+                                          dateAndTimeToIso(occ.displayDate, nextEnd)
+                                        );
+                                      }
+                                    }}
+                                    ariaLabel="Endzeit"
+                                    className="!border-slate-300 !px-1.5 !py-0.5 !text-[11px]"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => commitTimeEdit()}
+                                    className="rounded p-0.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                                    aria-label="Fertig"
+                                  >
+                                    <Check className="h-3 w-3" />
+                                  </button>
+                                </span>
+                              ) : (
+                                <span
+                                  onClick={(e) => {
+                                    if (suppressNextEventClickRef.current) return;
+                                    e.stopPropagation();
+                                    setEditingCatOccKey(null);
+                                    setEditingTitleOccKey(null);
+                                    setEditingStartVal(minutesToTimeStr(occ.startMinutes));
+                                    setEditingEndVal(
+                                      minutesToTimeStr(occ.endMinutes) === '24:00'
+                                        ? '23:59'
+                                        : minutesToTimeStr(occ.endMinutes)
+                                    );
+                                    setEditingTimeOccKey(occ.occurrenceKey);
+                                  }}
+                                  data-day-popover-trigger="true"
+                                  className="font-mono-tabular cursor-pointer truncate rounded px-0.5 text-[11px] hover:bg-black/10"
+                                  style={{
+                                    color: cardMutedText,
+                                    flex: '0 1000 auto',
+                                    minWidth: 0,
+                                  }}
+                                  title="Klicken: Uhrzeit ändern"
+                                >
+                                  {minutesToTimeStr(occ.startMinutes)}–
+                                  {minutesToTimeStr(endMins)}
+                                </span>
+                              )}
+                              {occ.todos.length > 0 && !isEditingTime && (
                                 <span
                                   className="font-mono-tabular truncate text-[11px]"
                                   style={{
@@ -2315,27 +2391,82 @@ export const DayView: React.FC<DayViewProps> = ({
                               className="flex min-w-0 flex-wrap items-center gap-1 text-[11px]"
                               style={{color: cardMutedText}}
                             >
-                              <span
-                                data-day-popover-trigger="true"
-                                onClick={(e) => {
-                                  if (suppressNextEventClickRef.current) return;
-                                  e.stopPropagation();
-                                  setEditingCatOccKey(null);
-                                  setEditingTitleOccKey(null);
-                                  setEditingStartVal(minutesToTimeStr(occ.startMinutes));
-                                  setEditingEndVal(
-                                    minutesToTimeStr(occ.endMinutes) === '24:00'
-                                      ? '23:59'
-                                      : minutesToTimeStr(occ.endMinutes)
-                                  );
-                                  setEditingTimeOccKey(occ.occurrenceKey);
-                                }}
-                                className="font-mono-tabular cursor-pointer rounded px-0.5 hover:bg-black/10"
-                                title="Klicken: Uhrzeit ändern"
-                              >
-                                {minutesToTimeStr(occ.startMinutes)}–
-                                {minutesToTimeStr(endMins)}
-                              </span>
+                              {isEditingTime ? (
+                                <span
+                                  data-no-drag="true"
+                                  data-day-popover="true"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="inline-flex items-center gap-1 rounded-md bg-white/95 px-1.5 py-0.5 text-[11px] text-slate-900 shadow-xs"
+                                >
+                                  <ClockTimePicker
+                                    compact
+                                    hideIcon
+                                    value={editingStartVal}
+                                    onChange={(nextStart) => {
+                                      setEditingStartVal(nextStart);
+                                      if (nextStart && editingEndVal && editingEndVal > nextStart) {
+                                        onMoveOrResize(
+                                          occ.event,
+                                          occ.originalDate,
+                                          dateAndTimeToIso(occ.displayDate, nextStart),
+                                          dateAndTimeToIso(occ.displayDate, editingEndVal)
+                                        );
+                                      }
+                                    }}
+                                    ariaLabel="Startzeit"
+                                    className="!border-slate-300 !px-1.5 !py-0.5 !text-[11px]"
+                                  />
+                                  <span className="text-slate-400">–</span>
+                                  <ClockTimePicker
+                                    compact
+                                    hideIcon
+                                    value={editingEndVal}
+                                    onChange={(nextEnd) => {
+                                      setEditingEndVal(nextEnd);
+                                      if (editingStartVal && nextEnd && nextEnd > editingStartVal) {
+                                        onMoveOrResize(
+                                          occ.event,
+                                          occ.originalDate,
+                                          dateAndTimeToIso(occ.displayDate, editingStartVal),
+                                          dateAndTimeToIso(occ.displayDate, nextEnd)
+                                        );
+                                      }
+                                    }}
+                                    ariaLabel="Endzeit"
+                                    className="!border-slate-300 !px-1.5 !py-0.5 !text-[11px]"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => commitTimeEdit()}
+                                    className="rounded p-0.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                                    aria-label="Fertig"
+                                  >
+                                    <Check className="h-3 w-3" />
+                                  </button>
+                                </span>
+                              ) : (
+                                <span
+                                  data-day-popover-trigger="true"
+                                  onClick={(e) => {
+                                    if (suppressNextEventClickRef.current) return;
+                                    e.stopPropagation();
+                                    setEditingCatOccKey(null);
+                                    setEditingTitleOccKey(null);
+                                    setEditingStartVal(minutesToTimeStr(occ.startMinutes));
+                                    setEditingEndVal(
+                                      minutesToTimeStr(occ.endMinutes) === '24:00'
+                                        ? '23:59'
+                                        : minutesToTimeStr(occ.endMinutes)
+                                    );
+                                    setEditingTimeOccKey(occ.occurrenceKey);
+                                  }}
+                                  className="font-mono-tabular cursor-pointer rounded px-0.5 hover:bg-black/10"
+                                  title="Klicken: Uhrzeit ändern"
+                                >
+                                  {minutesToTimeStr(occ.startMinutes)}–
+                                  {minutesToTimeStr(endMins)}
+                                </span>
+                              )}
                               <span>·</span>
                               <span
                                 data-day-popover-trigger="true"
@@ -2421,6 +2552,101 @@ export const DayView: React.FC<DayViewProps> = ({
                             >
                               <ListPlus className="h-3 w-3" />
                             </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Inline Category & Color Picker directly inside the event card */}
+                      {isEditingCat && (
+                        <div
+                          data-no-drag="true"
+                          data-day-popover="true"
+                          onClick={(e) => e.stopPropagation()}
+                          className="mt-1.5 rounded-lg border border-black/15 bg-black/10 p-2 text-xs"
+                        >
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold opacity-90">
+                              Kategorie &amp; Farbe
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setShowInlineColorWheel((v) => !v)}
+                                className="rounded p-1 hover:bg-black/15"
+                                title="Farbenrad"
+                              >
+                                <Palette className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCatOccKey(null);
+                                  setShowInlineColorWheel(false);
+                                }}
+                                className="rounded p-0.5 hover:bg-black/15"
+                                aria-label="Schließen"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {categories.map((cat) => {
+                              const active =
+                                occ.event.category_id === cat.id && !occ.event.custom_color;
+                              return (
+                                <button
+                                  key={cat.id}
+                                  type="button"
+                                  onClick={async () => {
+                                    await onUpdateEventDetails(occ, {
+                                      category_id: cat.id,
+                                      custom_color: null,
+                                    });
+                                    setEditingCatOccKey(null);
+                                    setShowInlineColorWheel(false);
+                                  }}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium ${
+                                    active
+                                      ? 'border-slate-900 bg-slate-900 text-white'
+                                      : 'border-white/50 bg-white/90 text-slate-900 hover:bg-white'
+                                  }`}
+                                >
+                                  <span
+                                    className="h-2.5 w-2.5 rounded-full"
+                                    style={{backgroundColor: cat.color}}
+                                  />
+                                  <span>{cat.name}</span>
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onUpdateEventDetails(occ, {
+                                  category_id: null,
+                                  custom_color: null,
+                                });
+                                setEditingCatOccKey(null);
+                              }}
+                              className="rounded-md border border-white/50 bg-white/85 px-2 py-1 text-[11px] text-slate-800 hover:bg-white"
+                            >
+                              Keine
+                            </button>
+                          </div>
+                          {showInlineColorWheel && (
+                            <div className="mt-2 flex justify-center rounded-md bg-white/95 p-2">
+                              <ColorWheel
+                                value={occ.event.custom_color || occ.colorHex}
+                                onChange={(hex) =>
+                                  void onUpdateEventDetails(occ, {
+                                    category_id: null,
+                                    custom_color: hex,
+                                  })
+                                }
+                                size={124}
+                              />
+                            </div>
                           )}
                         </div>
                       )}
@@ -2617,159 +2843,14 @@ export const DayView: React.FC<DayViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Inline Time Editor (stayed cleanly inside card width, auto-saves on change/close) */}
-                    {isEditingTime && (
-                      <div
-                        data-day-popover="true"
-                        onClick={(e) => e.stopPropagation()}
-                        className={`absolute left-0 z-50 flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-900 shadow-xl ${
-                          topPx + 240 > 24 * hourHeight ? 'bottom-full mb-1' : 'top-full mt-1'
-                        }`}
-                      >
-                        <ClockTimePicker
-                          compact
-                          value={editingStartVal}
-                          onChange={(nextStart) => {
-                            setEditingStartVal(nextStart);
-                            if (nextStart && editingEndVal && editingEndVal > nextStart) {
-                              onMoveOrResize(
-                                occ.event,
-                                occ.originalDate,
-                                dateAndTimeToIso(occ.displayDate, nextStart),
-                                dateAndTimeToIso(occ.displayDate, editingEndVal)
-                              );
-                            }
-                          }}
-                          ariaLabel="Startzeit"
-                        />
-                        <span className="text-slate-400">–</span>
-                        <ClockTimePicker
-                          compact
-                          value={editingEndVal}
-                          onChange={(nextEnd) => {
-                            setEditingEndVal(nextEnd);
-                            if (editingStartVal && nextEnd && nextEnd > editingStartVal) {
-                              onMoveOrResize(
-                                occ.event,
-                                occ.originalDate,
-                                dateAndTimeToIso(occ.displayDate, editingStartVal),
-                                dateAndTimeToIso(occ.displayDate, nextEnd)
-                              );
-                            }
-                          }}
-                          ariaLabel="Endzeit"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => commitTimeEdit()}
-                          className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                          aria-label="Schließen"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Inline Category & Color Picker (contained within card left/right bounds) */}
-                    {isEditingCat && (
-                      <div
-                        data-day-popover="true"
-                        onClick={(e) => e.stopPropagation()}
-                        className={`absolute left-0 right-0 z-50 min-w-[210px] rounded-xl border border-slate-200 bg-white p-2.5 text-xs text-slate-900 shadow-xl ${
-                          topPx + 260 > 24 * hourHeight ? 'bottom-full mb-1' : 'top-full mt-1'
-                        }`}
-                      >
-                        <div className="mb-1.5 flex items-center justify-between">
-                          <span className="text-[11px] font-semibold text-slate-600">
-                            Kategorie &amp; Farbe
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setShowInlineColorWheel((v) => !v)}
-                              className="rounded p-1 text-slate-500 hover:bg-slate-100"
-                              title="Farbenrad"
-                            >
-                              <Palette className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingCatOccKey(null);
-                                setShowInlineColorWheel(false);
-                              }}
-                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          {categories.map((cat) => {
-                            const active =
-                              occ.event.category_id === cat.id && !occ.event.custom_color;
-                            return (
-                              <button
-                                key={cat.id}
-                                type="button"
-                                onClick={async () => {
-                                  await onUpdateEventDetails(occ, {
-                                    category_id: cat.id,
-                                    custom_color: null,
-                                  });
-                                  setEditingCatOccKey(null);
-                                  setShowInlineColorWheel(false);
-                                }}
-                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium ${
-                                  active
-                                    ? 'border-slate-900 bg-slate-900 text-white'
-                                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                                }`}
-                              >
-                                <span
-                                  className="h-2.5 w-2.5 rounded-full"
-                                  style={{backgroundColor: cat.color}}
-                                />
-                                <span>{cat.name}</span>
-                              </button>
-                            );
-                          })}
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await onUpdateEventDetails(occ, {
-                                category_id: null,
-                                custom_color: null,
-                              });
-                              setEditingCatOccKey(null);
-                            }}
-                            className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
-                          >
-                            Keine
-                          </button>
-                        </div>
-                        {showInlineColorWheel && (
-                          <div className="mt-2.5 flex justify-center border-t border-slate-100 pt-2">
-                            <ColorWheel
-                              value={occ.event.custom_color || occ.colorHex}
-                              onChange={(hex) =>
-                                void onUpdateEventDetails(occ, {
-                                  category_id: null,
-                                  custom_color: hex,
-                                })
-                              }
-                              size={128}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
-
                     {/* Inline Sub-Event Form anchored directly within event width when card is compact */}
                     {heightPx < 115 && renderInlineSubForm(false)}
 
-                    {/* Right-Edge Tabs + Quick-Add "+" Button */}
-                    <div className="absolute -right-3.5 top-2 z-20 flex flex-col">
+                    {/* Right-Edge Tabs + Quick-Add "+" Button (tightly packed inside event height) */}
+                    <div
+                      className="absolute -right-3.5 z-20 flex flex-col"
+                      style={{top: tabPacking.topOffsetPx}}
+                    >
                       {tabItems.map((item, idx) => {
                         const isCollapsed = collapsedItemIds.has(item.id);
                         return (
@@ -2788,9 +2869,14 @@ export const DayView: React.FC<DayViewProps> = ({
                               backgroundColor: isCollapsed ? '#E2E8F0' : theme.lightBg,
                               borderColor: theme.surfaceBorder,
                               color: isCollapsed ? '#64748B' : theme.lightText,
-                              marginTop: idx === 0 ? 0 : -3,
+                              height: tabPacking.tabHeight,
+                              marginTop: idx === 0 ? 0 : tabPacking.marginTopPx,
                             }}
-                            className="flex h-6 w-5 items-center justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5"
+                            className={`flex w-5 justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5 ${
+                              tabPacking.isUltraTight && tabPacking.marginTopPx < -1.5
+                                ? 'items-start pt-[1px]'
+                                : 'items-center'
+                            }`}
                             title={
                               isSplitLayout
                                 ? `${item.title} ${isCollapsed ? 'ausklappen' : 'einklappen'}`
@@ -2798,9 +2884,15 @@ export const DayView: React.FC<DayViewProps> = ({
                             }
                           >
                             {item.kind === 'todo' ? (
-                              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                              <span
+                                className={`rounded-full bg-current ${
+                                  tabPacking.isUltraTight ? 'h-1 w-1' : 'h-1.5 w-1.5'
+                                }`}
+                              />
                             ) : (
-                              <FileText className="h-3 w-3" />
+                              <FileText
+                                className={tabPacking.isUltraTight ? 'h-2 w-2' : 'h-3 w-3'}
+                              />
                             )}
                           </button>
                         );
@@ -2834,13 +2926,20 @@ export const DayView: React.FC<DayViewProps> = ({
                           backgroundColor: isInlineTodoOpen ? theme.base : '#FFFFFF',
                           borderColor: theme.surfaceBorder,
                           color: isInlineTodoOpen ? theme.surfaceText : theme.lightText,
-                          marginTop: tabItems.length > 0 ? -3 : 0,
+                          height: tabPacking.tabHeight,
+                          marginTop: tabItems.length > 0 ? tabPacking.marginTopPx : 0,
                         }}
-                        className="flex h-6 w-5 items-center justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5"
+                        className={`flex w-5 justify-center rounded-r-md border text-[10px] font-bold shadow-xs transition-transform hover:translate-x-0.5 ${
+                          tabPacking.isUltraTight && tabPacking.marginTopPx < -1.5
+                            ? 'items-start pt-[1px]'
+                            : 'items-center'
+                        }`}
                         title="Neues To-Do direkt rechts in der Liste anlegen"
                         aria-label="To-Do hinzufügen"
                       >
-                        <Plus className="h-3 w-3" />
+                        <Plus
+                          className={tabPacking.isUltraTight ? 'h-2.5 w-2.5' : 'h-3 w-3'}
+                        />
                       </button>
                     </div>
                   </div>

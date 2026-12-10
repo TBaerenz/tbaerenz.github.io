@@ -567,3 +567,66 @@ export function getPriorityMeta(priority: TodoPriority | number | undefined): {
       };
   }
 }
+
+export function computeTabPacking(
+  cardHeightPx: number,
+  totalCount: number,
+  baseTabHeight: number,
+  defaultOverlap = 3
+): {
+  tabHeight: number;
+  marginTopPx: number;
+  isTight: boolean;
+  isUltraTight: boolean;
+  topOffsetPx: number;
+} {
+  if (totalCount <= 0) {
+    return {
+      tabHeight: baseTabHeight,
+      marginTopPx: 0,
+      isTight: false,
+      isUltraTight: false,
+      topOffsetPx: 2,
+    };
+  }
+
+  const topOffsetPx = cardHeightPx < 36 ? 1 : 4;
+  const availH = Math.max(18, cardHeightPx - topOffsetPx * 2);
+  const defaultStep = baseTabHeight - defaultOverlap;
+  const defaultTotalH = baseTabHeight + Math.max(0, totalCount - 1) * defaultStep;
+
+  if (defaultTotalH <= availH) {
+    return {
+      tabHeight: baseTabHeight,
+      marginTopPx: -defaultOverlap,
+      isTight: false,
+      isUltraTight: false,
+      topOffsetPx,
+    };
+  }
+
+  if (totalCount === 1) {
+    return {
+      tabHeight: Math.max(12, Math.min(baseTabHeight, availH)),
+      marginTopPx: 0,
+      isTight: true,
+      isUltraTight: false,
+      topOffsetPx,
+    };
+  }
+
+  const minTabH = 7;
+  const idealTabH = Math.floor((availH + (totalCount - 1) * 2) / totalCount);
+  const tabHeight = Math.max(minTabH, Math.min(baseTabHeight, idealTabH));
+  const step = (availH - tabHeight) / (totalCount - 1);
+  const marginTopPx = Math.min(-1, step - tabHeight);
+
+  return {
+    tabHeight,
+    marginTopPx,
+    isTight: true,
+    isUltraTight: step < 8,
+    topOffsetPx,
+  };
+}
+

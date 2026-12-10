@@ -6,7 +6,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Edit3,
   GripVertical,
   Info,
   ListChecks,
@@ -98,9 +97,36 @@ export const ListsView: React.FC<ListsViewProps> = ({
   const [newListColor, setNewListColor] = useState<string>(LIST_COLORS[0]);
   const [showNewListForm, setShowNewListForm] = useState(false);
 
-  const [editingListId, setEditingListId] = useState<string | null>(null);
-  const [editListTitle, setEditListTitle] = useState('');
-  const [editListColor, setEditListColor] = useState(LIST_COLORS[0]);
+  const [isRenamingTitle, setIsRenamingTitle] = useState(false);
+  const [renameTitleVal, setRenameTitleVal] = useState('');
+  const [showColorPicker, setShowColorPicker] = useState(false);
+  const colorPickerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setIsRenamingTitle(false);
+    setShowColorPicker(false);
+  }, [selectedListId]);
+
+  useEffect(() => {
+    if (!showColorPicker) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (
+        colorPickerRef.current &&
+        !colorPickerRef.current.contains(e.target as Node)
+      ) {
+        setShowColorPicker(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowColorPicker(false);
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showColorPicker]);
 
   const [newItemTitle, setNewItemTitle] = useState('');
   const [newItemPriority, setNewItemPriority] = useState<TodoPriority>(1);
@@ -352,94 +378,98 @@ export const ListsView: React.FC<ListsViewProps> = ({
           ) : (
             <>
               {/* Active List Header */}
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                {editingListId === activeList.id ? (
-                  <form
-                    className="flex flex-1 flex-wrap items-center gap-2"
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (!editListTitle.trim()) return;
-                      await onUpdateList(activeList.id, editListTitle.trim(), editListColor);
-                      setEditingListId(null);
-                    }}
-                  >
-                    <input
-                      type="text"
-                      value={editListTitle}
-                      onChange={(e) => setEditListTitle(e.target.value)}
-                      className="min-w-[160px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold outline-none focus:border-blue-500"
-                      autoFocus
-                    />
-                    <div className="flex items-center gap-1">
-                      {LIST_COLORS.map((hex) => (
-                        <button
-                          key={hex}
-                          type="button"
-                          onClick={() => setEditListColor(hex)}
-                          className={`h-5 w-5 rounded-full border ${
-                            editListColor === hex
-                              ? 'scale-110 border-slate-900 ring-2 ring-slate-300'
-                              : 'border-black/15'
-                          }`}
-                          style={{backgroundColor: hex}}
-                        />
-                      ))}
-                    </div>
-                    <button
-                      type="submit"
-                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white"
-                    >
-                      Speichern
-                    </button>
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <div ref={colorPickerRef} className="relative shrink-0">
                     <button
                       type="button"
-                      onClick={() => setEditingListId(null)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600"
-                    >
-                      Abbrechen
-                    </button>
-                  </form>
-                ) : (
-                  <div className="flex items-center gap-2.5">
-                    <span
-                      className="h-4 w-4 rounded-full border border-black/10"
+                      onClick={() => setShowColorPicker((v) => !v)}
+                      className="block h-5 w-5 cursor-pointer rounded-full border border-black/15 transition-transform hover:scale-110 focus:outline-none focus:ring-2 focus:ring-slate-300"
                       style={{backgroundColor: activeList.color}}
+                      title="Klicken: Listenfarbe ändern"
+                      aria-label="Listenfarbe ändern"
                     />
-                    <div>
-                      <h2 className="text-xl font-bold tracking-tight text-slate-900">
+                    {showColorPicker && (
+                      <div className="absolute left-0 top-full z-30 mt-2 flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 shadow-lg">
+                        {LIST_COLORS.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => {
+                              setShowColorPicker(false);
+                              if (hex !== activeList.color) {
+                                void onUpdateList(activeList.id, activeList.title, hex);
+                              }
+                            }}
+                            className={`h-5 w-5 rounded-full border transition-transform hover:scale-110 ${
+                              activeList.color === hex
+                                ? 'scale-110 border-slate-900 ring-2 ring-slate-300'
+                                : 'border-black/15'
+                            }`}
+                            style={{backgroundColor: hex}}
+                            aria-label={`Farbe ${hex}`}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    {isRenamingTitle ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={renameTitleVal}
+                        onChange={(e) => setRenameTitleVal(e.target.value)}
+                        onBlur={async () => {
+                          const clean = renameTitleVal.trim();
+                          setIsRenamingTitle(false);
+                          if (clean && clean !== activeList.title) {
+                            await onUpdateList(activeList.id, clean, activeList.color);
+                          }
+                        }}
+                        onKeyDown={async (e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const clean = renameTitleVal.trim();
+                            setIsRenamingTitle(false);
+                            if (clean && clean !== activeList.title) {
+                              await onUpdateList(activeList.id, clean, activeList.color);
+                            }
+                          } else if (e.key === 'Escape') {
+                            setIsRenamingTitle(false);
+                          }
+                        }}
+                        className="w-full max-w-sm rounded-lg border border-blue-400 bg-white px-2.5 py-1 text-lg font-bold tracking-tight text-slate-900 outline-none focus:border-blue-600"
+                        aria-label="Listenname"
+                      />
+                    ) : (
+                      <h2
+                        onClick={() => {
+                          setRenameTitleVal(activeList.title);
+                          setIsRenamingTitle(true);
+                        }}
+                        className="inline-block max-w-full cursor-text truncate rounded px-1 -mx-1 text-xl font-bold tracking-tight text-slate-900 hover:bg-slate-100"
+                        title="Klicken: Liste umbenennen"
+                      >
                         {activeList.title}
                       </h2>
-                      <p className="font-mono-tabular text-xs text-slate-500">
-                        {doneCount} / {activeItemsRaw.length} erledigt
-                      </p>
-                    </div>
+                    )}
+                    <p className="font-mono-tabular text-xs text-slate-500">
+                      {doneCount} / {activeItemsRaw.length} erledigt
+                    </p>
                   </div>
-                )}
+                </div>
 
-                {editingListId !== activeList.id && (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingListId(activeList.id);
-                        setEditListTitle(activeList.title);
-                        setEditListColor(activeList.color);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                      <span>Umbenennen</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onDeleteList(activeList.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Liste löschen</span>
-                    </button>
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() => void onDeleteList(activeList.id)}
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-red-600 transition-colors hover:bg-red-100 hover:text-red-700"
+                  title="Liste löschen"
+                  aria-label="Liste löschen"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
               </div>
 
               {/* Quick Add Item */}

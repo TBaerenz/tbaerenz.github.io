@@ -9,6 +9,7 @@ interface ClockTimePickerProps {
   placeholder?: string;
   allowEmpty?: boolean;
   compact?: boolean;
+  hideIcon?: boolean;
   className?: string;
 }
 
@@ -40,6 +41,7 @@ export const ClockTimePicker: React.FC<ClockTimePickerProps> = ({
   placeholder = '--:--',
   allowEmpty = false,
   compact = false,
+  hideIcon = false,
   className = '',
 }) => {
   const [open, setOpen] = useState(false);
@@ -175,7 +177,13 @@ export const ClockTimePicker: React.FC<ClockTimePickerProps> = ({
         } ${value ? 'text-slate-900' : 'text-slate-400'} ${className}`}
       >
         <span>{value || placeholder}</span>
-        <Clock className={compact ? 'h-3 w-3 shrink-0 text-slate-400' : 'h-3.5 w-3.5 shrink-0 text-slate-400'} />
+        {!hideIcon && (
+          <Clock
+            className={
+              compact ? 'h-3 w-3 shrink-0 text-slate-400' : 'h-3.5 w-3.5 shrink-0 text-slate-400'
+            }
+          />
+        )}
       </button>
 
       {open &&
