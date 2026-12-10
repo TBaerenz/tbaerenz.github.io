@@ -11,6 +11,7 @@ import {
   ChevronRight,
   ExternalLink,
   FileText,
+  GripHorizontal,
   GripVertical,
   Link2,
   ListChecks,
@@ -24,6 +25,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 import type {
   AttachmentItem,
   CalendarEvent,
@@ -284,6 +286,9 @@ export const DayView: React.FC<DayViewProps> = ({
     startTime: string;
     endTime: string;
   } | null>(null);
+
+  const inlineSubPopoverDrag = useDraggableFloating(inlineNewSub?.occurrenceKey ?? null);
+  const mobileOverlayDrag = useDraggableFloating(mobileOverlayOccKey);
 
   // Inline event editing (dissolved EventModal)
   const [editingTitleOccKey, setEditingTitleOccKey] = useState<string | null>(null);
@@ -1977,6 +1982,8 @@ export const DayView: React.FC<DayViewProps> = ({
                   return (
                     <form
                       data-day-popover="true"
+                      style={inlineInsideCard ? undefined : inlineSubPopoverDrag.dragStyle}
+                      onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => e.stopPropagation()}
                       onSubmit={async (e) => {
                         e.preventDefault();
@@ -2001,6 +2008,17 @@ export const DayView: React.FC<DayViewProps> = ({
                           : 'absolute left-0 right-0 top-full z-50 mt-1 space-y-1.5 rounded-xl border border-slate-200 bg-white p-2.5 text-slate-900 shadow-xl'
                       }
                     >
+                      {!inlineInsideCard && (
+                        <div
+                          onPointerDown={inlineSubPopoverDrag.onDragHandlePointerDown}
+                          className="flex cursor-grab touch-none items-center justify-between text-[11px] font-semibold text-slate-600 select-none active:cursor-grabbing"
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            <GripHorizontal className="h-3 w-3 text-slate-400" />
+                            <span>Untertermin anlegen</span>
+                          </span>
+                        </div>
+                      )}
                       <div className="flex items-center gap-1">
                         <input
                           type="text"
@@ -3661,10 +3679,17 @@ export const DayView: React.FC<DayViewProps> = ({
         >
           <div
             data-day-popover="true"
+            style={mobileOverlayDrag.dragStyle}
+            onPointerDown={(e) => e.stopPropagation()}
             className="w-full max-w-lg rounded-t-3xl bg-white p-5 pb-8 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-slate-200" />
+            <div
+              onPointerDown={mobileOverlayDrag.onDragHandlePointerDown}
+              className="-mx-5 -mt-5 mb-3 flex cursor-grab touch-none justify-center pt-3 pb-2 select-none active:cursor-grabbing"
+            >
+              <div className="h-1.5 w-10 rounded-full bg-slate-200" />
+            </div>
             {(() => {
               const theme = computeEventTheme(mobileOverlayOcc.colorHex);
               const subMap = new Map(mobileOverlayOcc.subEvents.map((s) => [s.id, s]));

@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  GripHorizontal,
   GripVertical,
   Info,
   ListChecks,
@@ -14,6 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 import type {
   CustomList,
   CustomListItem,
@@ -101,6 +103,7 @@ export const ListsView: React.FC<ListsViewProps> = ({
   const [renameTitleVal, setRenameTitleVal] = useState('');
   const [showColorPicker, setShowColorPicker] = useState(false);
   const colorPickerRef = useRef<HTMLDivElement | null>(null);
+  const colorPickerDrag = useDraggableFloating(showColorPicker);
 
   useEffect(() => {
     setIsRenamingTitle(false);
@@ -390,7 +393,12 @@ export const ListsView: React.FC<ListsViewProps> = ({
                       aria-label="Listenfarbe ändern"
                     />
                     {showColorPicker && (
-                      <div className="absolute left-0 top-full z-30 mt-2 flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 shadow-lg">
+                      <div
+                        style={colorPickerDrag.dragStyle}
+                        onPointerDown={colorPickerDrag.onDragHandlePointerDown}
+                        className="absolute left-0 top-full z-30 mt-2 flex cursor-grab touch-none items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2 shadow-lg select-none active:cursor-grabbing"
+                      >
+                        <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                         {LIST_COLORS.map((hex) => (
                           <button
                             key={hex}

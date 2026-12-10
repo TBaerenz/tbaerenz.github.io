@@ -4,12 +4,14 @@ import {
   CalendarDays,
   CalendarRange,
   CheckSquare,
+  GripHorizontal,
   ListChecks,
   Plus,
   Settings,
   WifiOff,
   X,
 } from 'lucide-react';
+import {useDraggableFloating} from './hooks/useDraggableFloating';
 import {
   AttachmentPreviewModal,
   isImageAttachment,
@@ -148,6 +150,9 @@ export default function App() {
   const [previewAttachment, setPreviewAttachment] = useState<AttachmentItem | null>(
     null
   );
+
+  const looseRecurrenceModalDrag = useDraggableFloating(editingLooseTodo?.id ?? null);
+  const leaveWarningModalDrag = useDraggableFloating(showLeaveWarning);
 
   const handleOpenAttachment = (att: AttachmentItem) => {
     if (isImageAttachment(att)) {
@@ -824,12 +829,18 @@ export default function App() {
           }}
         >
           <div
+            style={looseRecurrenceModalDrag.dragStyle}
             className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">
-                Wiederholung: {editingLooseTodo.title}
+            <div
+              onPointerDown={looseRecurrenceModalDrag.onDragHandlePointerDown}
+              className="mb-3 flex cursor-grab touch-none items-center justify-between select-none active:cursor-grabbing"
+            >
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                <GripHorizontal className="h-4 w-4 shrink-0 text-slate-400" />
+                <span>Wiederholung: {editingLooseTodo.title}</span>
               </h3>
               <button
                 type="button"
@@ -862,16 +873,22 @@ export default function App() {
           }}
         >
           <div
+            style={leaveWarningModalDrag.dragStyle}
             className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start gap-3">
+            <div
+              onPointerDown={leaveWarningModalDrag.onDragHandlePointerDown}
+              className="flex cursor-grab touch-none items-start gap-3 select-none active:cursor-grabbing"
+            >
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-600">
                 <AlertTriangle className="h-5 w-5" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Seite verlassen?
+                <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                  <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span>Seite verlassen?</span>
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
                   Es gibt keine vorherige Ansicht mehr im App-Verlauf. Wenn du weiter zurückgehst, verlässt du KalenderToDo.

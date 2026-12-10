@@ -1,5 +1,6 @@
 import React, {useEffect} from 'react';
-import {Repeat, X} from 'lucide-react';
+import {GripHorizontal, Repeat, X} from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 
 interface SeriesScopeModalProps {
   isOpen: boolean;
@@ -14,6 +15,8 @@ export const SeriesScopeModal: React.FC<SeriesScopeModalProps> = ({
   onCancel,
   onChoose,
 }) => {
+  const {dragStyle, onDragHandlePointerDown} = useDraggableFloating(isOpen);
+
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -33,11 +36,17 @@ export const SeriesScopeModal: React.FC<SeriesScopeModalProps> = ({
       }}
     >
       <div
+        style={dragStyle}
         className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+        onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3">
+        <div
+          onPointerDown={onDragHandlePointerDown}
+          className="flex cursor-grab touch-none items-start justify-between gap-3 select-none active:cursor-grabbing"
+        >
           <div className="flex items-center gap-2">
+            <GripHorizontal className="h-4 w-4 text-slate-400" />
             <Repeat className="h-4 w-4 text-blue-600" />
             <h3 className="text-sm font-semibold text-slate-900">
               Wiederkehrenden Termin ändern

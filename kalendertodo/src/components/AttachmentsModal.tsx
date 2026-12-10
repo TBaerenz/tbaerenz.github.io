@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react';
 import {
   ExternalLink,
   FileText,
+  GripHorizontal,
   Link2,
   Paperclip,
   Plus,
@@ -9,6 +10,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 import type {AttachmentItem, EventOccurrence} from '../types/planner';
 import {computeEventTheme} from '../utils/color';
 
@@ -56,6 +58,10 @@ export const AttachmentsModal: React.FC<AttachmentsModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [occurrence, onClose]);
+
+  const {dragStyle, onDragHandlePointerDown} = useDraggableFloating(
+    occurrence?.occurrenceKey ?? null
+  );
 
   if (!occurrence) return null;
 
@@ -122,15 +128,18 @@ export const AttachmentsModal: React.FC<AttachmentsModalProps> = ({
       }}
     >
       <div
+        style={dragStyle}
         className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5"
+          onPointerDown={onDragHandlePointerDown}
+          className="flex cursor-grab touch-none items-center justify-between border-b border-slate-200 px-5 py-3.5 select-none active:cursor-grabbing"
           style={{backgroundColor: theme.lightBg}}
         >
           <div className="flex min-w-0 items-center gap-2">
+            <GripHorizontal className="h-4 w-4 shrink-0 text-slate-400" />
             <Paperclip className="h-4 w-4 shrink-0" style={{color: theme.lightText}} />
             <div className="min-w-0">
               <h3 className="truncate text-sm font-bold text-slate-900">

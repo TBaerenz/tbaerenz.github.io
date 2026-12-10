@@ -4,9 +4,12 @@ import {
   Calendar,
   CalendarDays,
   Check,
+  ChevronLeft,
   ChevronRight,
+  GripHorizontal,
   X,
 } from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 import type {EventOccurrence, TodoItem} from '../types/planner';
 import {
   addDays,
@@ -16,6 +19,23 @@ import {
   parseLocalDate,
   toLocalDateStr,
 } from '../utils/date';
+
+const MONTH_NAMES_FULL = [
+  'Januar',
+  'Februar',
+  'März',
+  'April',
+  'Mai',
+  'Juni',
+  'Juli',
+  'August',
+  'September',
+  'Oktober',
+  'November',
+  'Dezember',
+];
+
+const WEEKDAY_HEADERS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 
 interface TodoMovePopoverProps {
   todo: TodoItem;
@@ -65,10 +85,43 @@ export const TodoMovePopover: React.FC<TodoMovePopoverProps> = ({
   const tomorrowStr = addDays(todayStr, 1);
   const nextMondayStr = getNextMondayStr(todayStr);
 
+  const initialCalDate = parseLocalDate(defaultDate || todayStr);
   const [chosenDate, setChosenDate] = useState<string | null>(null);
   const [showCustomPicker, setShowCustomPicker] = useState(false);
-  const [customDate, setCustomDate] = useState<string>(defaultDate || todayStr);
+  const [calYear, setCalYear] = useState(initialCalDate.getFullYear());
+  const [calMonth, setCalMonth] = useState(initialCalDate.getMonth());
   const [saving, setSaving] = useState(false);
+
+  const {dragStyle, onDragHandlePointerDown} = useDraggableFloating(todo.id);
+
+  const calendarCells = useMemo(() => {
+    const firstOfMonth = new Date(calYear, calMonth, 1, 0, 0, 0, 0);
+    const dayOfWeek = firstOfMonth.getDay(); // 0=Sun..6=Sat
+    const mondayOffset = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const gridStart = new Date(calYear, calMonth, 1 + mondayOffset, 0, 0, 0, 0);
+    return Array.from({length: 42}, (_, idx) => {
+      const d = new Date(
+        gridStart.getFullYear(),
+        gridStart.getMonth(),
+        gridStart.getDate() + idx,
+        0,
+        0,
+        0,
+        0
+      );
+      return {
+        dateStr: toLocalDateStr(d),
+        dayNum: d.getDate(),
+        inCurrentMonth: d.getMonth() === calMonth,
+      };
+    });
+  }, [calYear, calMonth]);
+
+  const shiftCalMonth = (delta: number) => {
+    const next = new Date(calYear, calMonth + delta, 1, 0, 0, 0, 0);
+    setCalYear(next.getFullYear());
+    setCalMonth(next.getMonth());
+  };
 
   const targetOccurrences = useMemo(() => {
     if (!chosenDate) return [];
@@ -102,14 +155,20 @@ export const TodoMovePopover: React.FC<TodoMovePopoverProps> = ({
   return (
     <div
       {...dataAttrs}
+      style={dragStyle}
+      onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="mt-2 w-full min-w-[230px] rounded-xl border border-slate-200 bg-white p-2 text-xs shadow-xl"
+      className="relative z-40 mt-2 w-full min-w-[244px] rounded-xl border border-slate-200 bg-white p-2 text-xs text-slate-900 shadow-xl"
     >
       {chosenDate === null ? (
         <>
-          <div className="mb-1.5 flex items-center justify-between px-1">
-            <span className="text-[11px] font-semibold text-slate-600">
-              Wohin verschieben?
+          <div
+            onPointerDown={onDragHandlePointerDown}
+            className="mb-1.5 flex cursor-grab touch-none items-center justify-between px-1 select-none active:cursor-grabbing"
+          >
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+              <GripHorizontal className="h-3 w-3 text-slate-400" />
+              <span>Wohin verschieben?</span>
             </span>
             <button
               type="button"
@@ -168,50 +227,91 @@ export const TodoMovePopover: React.FC<TodoMovePopoverProps> = ({
             </button>
 
             <div className="border-t border-slate-100 pt-1">
-              {!showCustomPicker ? (
-                <button
-                  type="button"
-                  onClick={() => setShowCustomPicker(true)}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Calendar className="h-3.5 w-3.5 text-slate-500" />
-                    <span>Datum wählen...</span>
-                  </span>
-                  <ChevronRight className="h-3 w-3 text-slate-400" />
-                </button>
-              ) : (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (/^\d{4}-\d{2}-\d{2}$/.test(customDate)) {
-                      setChosenDate(customDate);
-                    }
-                  }}
-                  className="flex items-center gap-1.5 px-1 pt-0.5"
-                >
-                  <input
-                    type="date"
-                    value={customDate}
-                    onChange={(e) => setCustomDate(e.target.value)}
-                    autoFocus
-                    className="font-mono-tabular min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-900 outline-none focus:border-blue-500"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!/^\d{4}-\d{2}-\d{2}$/.test(customDate)}
-                    className="shrink-0 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 disabled:opacity-40"
-                  >
-                    Weiter
-                  </button>
-                </form>
+              <button
+                type="button"
+                onClick={() => setShowCustomPicker((v) => !v)}
+                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Calendar className="h-3.5 w-3.5 text-slate-500" />
+                  <span>Datum wählen...</span>
+                </span>
+                <ChevronRight
+                  className={`h-3 w-3 text-slate-400 transition-transform ${
+                    showCustomPicker ? 'rotate-90' : ''
+                  }`}
+                />
+              </button>
+
+              {showCustomPicker && (
+                <div className="mt-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => shiftCalMonth(-1)}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
+                      aria-label="Vorheriger Monat"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="text-[11px] font-bold text-slate-800">
+                      {MONTH_NAMES_FULL[calMonth]} {calYear}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => shiftCalMonth(1)}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
+                      aria-label="Nächster Monat"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="mb-0.5 grid grid-cols-7 text-center text-[9px] font-semibold uppercase text-slate-400">
+                    {WEEKDAY_HEADERS.map((wd) => (
+                      <div key={wd} className="py-0.5">
+                        {wd}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-7 gap-0.5 text-center">
+                    {calendarCells.map((cell) => {
+                      const isToday = cell.dateStr === todayStr;
+                      const isDefault = cell.dateStr === defaultDate;
+                      return (
+                        <button
+                          key={cell.dateStr}
+                          type="button"
+                          onClick={() => setChosenDate(cell.dateStr)}
+                          className={`font-mono-tabular mx-auto flex h-7 w-7 items-center justify-center rounded-md text-[11px] transition-colors ${
+                            isDefault
+                              ? 'bg-slate-900 font-bold text-white'
+                              : cell.inCurrentMonth
+                                ? 'text-slate-800 hover:bg-blue-100 hover:text-blue-700'
+                                : 'text-slate-400 hover:bg-slate-200/60'
+                          } ${
+                            isToday && !isDefault
+                              ? 'ring-1 ring-inset ring-blue-500 font-bold'
+                              : ''
+                          }`}
+                        >
+                          {cell.dayNum}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               )}
             </div>
           </div>
         </>
       ) : (
         <>
-          <div className="mb-1.5 flex items-center justify-between gap-1 border-b border-slate-100 pb-1.5">
+          <div
+            onPointerDown={onDragHandlePointerDown}
+            className="mb-1.5 flex cursor-grab touch-none items-center justify-between gap-1 border-b border-slate-100 pb-1.5 select-none active:cursor-grabbing"
+          >
             <button
               type="button"
               onClick={() => setChosenDate(null)}

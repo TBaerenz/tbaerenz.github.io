@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {Palette, Plus, X} from 'lucide-react';
+import {GripHorizontal, Palette, Plus, X} from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 import type {SaveEventPayload} from '../hooks/usePlannerData';
 import type {Category} from '../types/planner';
 import {computeEventTheme} from '../utils/color';
@@ -69,6 +70,7 @@ export const QuickCreateEventModal: React.FC<QuickCreateEventModalProps> = ({
   }, [customColor, categoryId, categories]);
 
   const theme = computeEventTheme(activeColorHex);
+  const {dragStyle, onDragHandlePointerDown} = useDraggableFloating(isOpen);
 
   if (!isOpen) return null;
 
@@ -112,15 +114,18 @@ export const QuickCreateEventModal: React.FC<QuickCreateEventModalProps> = ({
       }}
     >
       <div
+        style={dragStyle}
         className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5"
+          onPointerDown={onDragHandlePointerDown}
+          className="flex cursor-grab touch-none items-center justify-between border-b border-slate-200 px-5 py-3.5 select-none active:cursor-grabbing"
           style={{backgroundColor: theme.lightBg}}
         >
           <div className="flex items-center gap-2">
+            <GripHorizontal className="h-4 w-4 text-slate-400" />
             <span
               className="h-3.5 w-3.5 rounded border"
               style={{backgroundColor: theme.surfaceBg, borderColor: theme.surfaceBorder}}

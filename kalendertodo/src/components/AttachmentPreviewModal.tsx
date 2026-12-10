@@ -1,5 +1,6 @@
 import React, {useEffect, useState} from 'react';
-import {Download, Loader2, X} from 'lucide-react';
+import {Download, GripHorizontal, Loader2, X} from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 import type {AttachmentItem} from '../types/planner';
 
 interface AttachmentPreviewModalProps {
@@ -28,6 +29,9 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const {dragStyle, onDragHandlePointerDown} = useDraggableFloating(
+    attachment?.id ?? null
+  );
 
   useEffect(() => {
     if (!attachment) {
@@ -96,14 +100,22 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
       }}
     >
       <div
+        style={dragStyle}
         className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
-          <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-900">
-            {attachment.title}
-          </h3>
+        <div
+          onPointerDown={onDragHandlePointerDown}
+          className="flex cursor-grab touch-none items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 select-none active:cursor-grabbing"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <GripHorizontal className="h-4 w-4 shrink-0 text-slate-400" />
+            <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-900">
+              {attachment.title}
+            </h3>
+          </div>
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"

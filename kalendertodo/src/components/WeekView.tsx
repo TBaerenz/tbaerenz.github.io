@@ -9,6 +9,8 @@ import {
   ChevronRight,
   ExternalLink,
   FileText,
+  GripHorizontal,
+  GripVertical,
   Link2,
   ListPlus,
   ListTodo,
@@ -21,6 +23,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 import type {
   AttachmentItem,
   CalendarEvent,
@@ -325,6 +328,33 @@ export const WeekView: React.FC<WeekViewProps> = ({
   // Double-click To-Do rename state (loose & popout)
   const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
   const [editingTodoTitle, setEditingTodoTitle] = useState('');
+
+  // WeekView To-Do drag-and-drop state
+  const [draggingTodoId, setDraggingTodoId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<
+    | {type: 'event'; occurrenceKey: string; eventId: string; displayDate: string}
+    | {
+        type: 'sub';
+        occurrenceKey: string;
+        eventId: string;
+        subEventId: string;
+        displayDate: string;
+      }
+    | {type: 'loose'; dateStr: string}
+    | null
+  >(null);
+
+  // Draggable popovers (position resets automatically each time a popover opens)
+  const loosePopoverDrag = useDraggableFloating(openLooseDay, {rotated: isCssRotated});
+  const popoutDrag = useDraggableFloating(popout?.occurrenceKey ?? null, {
+    rotated: isCssRotated,
+  });
+  const quickAddDrag = useDraggableFloating(quickAdd?.occurrenceKey ?? null, {
+    rotated: isCssRotated,
+  });
+  const subQuickAddDrag = useDraggableFloating(subQuickAdd?.occurrenceKey ?? null, {
+    rotated: isCssRotated,
+  });
 
   const [recentlyMovedTodoId, setRecentlyMovedTodoId] = useState<string | null>(null);
   const recentMoveTimerRef = useRef<number | null>(null);
@@ -1174,11 +1204,38 @@ export const WeekView: React.FC<WeekViewProps> = ({
           ).length;
           const isLooseOpen = openLooseDay === dateStr;
           const alignRight = dayIndex >= Math.max(1, displayedDates.length - 2);
+          const isLooseDrop =
+            dropTarget?.type === 'loose' && dropTarget.dateStr === dateStr;
 
           return (
             <div
               key={dateStr}
-              className="relative flex items-center justify-between gap-1 border-r border-slate-200/80 px-1.5 py-1.5 last:border-r-0 sm:px-2 sm:py-2"
+              onDragOver={(e) => {
+                if (!draggingTodoId) return;
+                e.preventDefault();
+                setDropTarget({type: 'loose', dateStr});
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setDropTarget((prev) =>
+                    prev?.type === 'loose' && prev.dateStr === dateStr ? null : prev
+                  );
+                }
+              }}
+              onDrop={async (e) => {
+                if (!draggingTodoId && !e.dataTransfer.getData('text/plain')) return;
+                e.preventDefault();
+                const droppedId =
+                  draggingTodoId || e.dataTransfer.getData('text/plain');
+                setDraggingTodoId(null);
+                setDropTarget(null);
+                if (!droppedId) return;
+                await onReassignTodo(droppedId, null, null, dateStr);
+                markRecentlyMoved(droppedId);
+              }}
+              className={`relative flex items-center justify-between gap-1 border-r border-slate-200/80 px-1.5 py-1.5 transition-colors last:border-r-0 sm:px-2 sm:py-2 ${
+                isLooseDrop ? 'bg-blue-50/70 ring-2 ring-inset ring-blue-500' : ''
+              }`}
             >
               <button
                 type="button"
@@ -1255,13 +1312,19 @@ export const WeekView: React.FC<WeekViewProps> = ({
               {isLooseOpen && (
                 <div
                   data-week-popover="true"
-                  className={`absolute top-full z-40 mt-1 w-80 rounded-xl border border-slate-200 bg-white p-3 shadow-xl ${
+                  style={loosePopoverDrag.dragStyle}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={`absolute top-full z-40 mt-1 w-80 rounded-xl border border-slate-200 bg-white p-3 text-slate-900 shadow-xl ${
                     alignRight ? 'right-0' : 'left-0'
                   }`}
                 >
-                  <div className="mb-2 flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-900">
-                      Tages-To-Dos · {formatDayNumber(dateStr)}.
+                  <div
+                    onPointerDown={loosePopoverDrag.onDragHandlePointerDown}
+                    className="mb-2 flex cursor-grab touch-none items-center justify-between select-none active:cursor-grabbing"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                      <GripHorizontal className="h-3.5 w-3.5 text-slate-400" />
+                      <span>Tages-To-Dos · {formatDayNumber(dateStr)}.</span>
                     </span>
                     <button
                       type="button"
@@ -1287,7 +1350,23 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         const isRenaming = editingTodoId === todo.id;
                         return (
                           <li key={todo.id} className="space-y-1">
-                            <div className="flex items-start gap-1.5 rounded-lg px-1.5 py-1 hover:bg-slate-50">
+                            <div
+                              draggable={!isRenaming}
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                setDraggingTodoId(todo.id);
+                                e.dataTransfer.setData('text/plain', todo.id);
+                                e.dataTransfer.effectAllowed = 'move';
+                              }}
+                              onDragEnd={() => {
+                                setDraggingTodoId(null);
+                                setDropTarget(null);
+                              }}
+                              className={`flex items-start gap-1.5 rounded-lg px-1.5 py-1 hover:bg-slate-50 ${
+                                draggingTodoId === todo.id ? 'opacity-50' : ''
+                              }`}
+                            >
+                              <GripVertical className="mt-1 h-3 w-3 shrink-0 cursor-grab text-slate-400 opacity-60 hover:opacity-100" />
                               <button
                                 type="button"
                                 onClick={() => onToggleTodo(todo.id, dateStr)}
@@ -1805,10 +1884,54 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     3
                   );
 
+                  const isEventDrop =
+                    dropTarget?.type === 'event' &&
+                    dropTarget.occurrenceKey === occ.occurrenceKey;
+
                   return (
                     <div
                       key={occ.occurrenceKey}
                       data-event-block="true"
+                      onDragOver={(e) => {
+                        if (!draggingTodoId) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDropTarget({
+                          type: 'event',
+                          occurrenceKey: occ.occurrenceKey,
+                          eventId: occ.event.id,
+                          displayDate: occ.displayDate,
+                        });
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                          setDropTarget((prev) =>
+                            prev?.type === 'event' &&
+                            prev.occurrenceKey === occ.occurrenceKey
+                              ? null
+                              : prev
+                          );
+                        }
+                      }}
+                      onDrop={async (e) => {
+                        if (!draggingTodoId && !e.dataTransfer.getData('text/plain')) {
+                          return;
+                        }
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const droppedId =
+                          draggingTodoId || e.dataTransfer.getData('text/plain');
+                        setDraggingTodoId(null);
+                        setDropTarget(null);
+                        if (!droppedId) return;
+                        await onReassignTodo(
+                          droppedId,
+                          occ.event.id,
+                          null,
+                          occ.displayDate
+                        );
+                        markRecentlyMoved(droppedId);
+                      }}
                       className={`group absolute select-none ${
                         isBeingMoved ? 'opacity-35' : 'hover:z-30'
                       } ${hasAnyPopoverForThis ? 'z-40' : ''} ${
@@ -1826,14 +1949,14 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         width: isInlineEditing
                           ? inlineCardWidth
                           : `calc(${occ.layoutWidthPct}% - 12px)`,
-                        zIndex: hasAnyPopoverForThis ? 45 : 10 + occ.layoutZOffset,
+                        zIndex: hasAnyPopoverForThis || isEventDrop ? 45 : 10 + occ.layoutZOffset,
                       }}
                     >
                       {/* Main Event Card — Inline Title/Time/Category + Drag-to-move + Paperclip/Repeat/Delete/+Sub */}
                       <div
                         className={`relative flex w-full cursor-grab flex-col overflow-hidden rounded-lg border shadow-xs transition-shadow hover:shadow-md active:cursor-grabbing ${
                           isInlineEditing ? 'min-h-full shadow-xl ring-2 ring-slate-900/20' : 'h-full'
-                        } ${
+                        } ${isEventDrop ? 'ring-2 ring-blue-500 ring-offset-1 shadow-xl' : ''} ${
                           isCompact && !isInlineEditing
                             ? 'justify-center px-1.5 py-0 sm:px-2'
                             : 'px-1.5 py-1 sm:px-2 sm:py-1'
@@ -2512,15 +2635,58 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
                         {heightPx >= 70 && occ.subEvents.length > 0 && (
                           <div className="mt-1 space-y-0.5 overflow-hidden">
-                            {occ.subEvents.slice(0, 3).map((se) => (
-                              <div
-                                key={se.id}
-                                className="truncate rounded px-1 py-0.5 text-[10px]"
-                                style={{backgroundColor: theme.subEventBg}}
-                              >
-                                {se.title}
-                              </div>
-                            ))}
+                            {occ.subEvents.slice(0, 3).map((se) => {
+                              const isSubDrop =
+                                dropTarget?.type === 'sub' &&
+                                dropTarget.occurrenceKey === occ.occurrenceKey &&
+                                dropTarget.subEventId === se.id;
+                              return (
+                                <div
+                                  key={se.id}
+                                  onDragOver={(e) => {
+                                    if (!draggingTodoId) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setDropTarget({
+                                      type: 'sub',
+                                      occurrenceKey: occ.occurrenceKey,
+                                      eventId: occ.event.id,
+                                      subEventId: se.id,
+                                      displayDate: occ.displayDate,
+                                    });
+                                  }}
+                                  onDrop={async (e) => {
+                                    if (
+                                      !draggingTodoId &&
+                                      !e.dataTransfer.getData('text/plain')
+                                    ) {
+                                      return;
+                                    }
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    const droppedId =
+                                      draggingTodoId ||
+                                      e.dataTransfer.getData('text/plain');
+                                    setDraggingTodoId(null);
+                                    setDropTarget(null);
+                                    if (!droppedId) return;
+                                    await onReassignTodo(
+                                      droppedId,
+                                      occ.event.id,
+                                      se.id,
+                                      occ.displayDate
+                                    );
+                                    markRecentlyMoved(droppedId);
+                                  }}
+                                  className={`truncate rounded px-1 py-0.5 text-[10px] transition-all ${
+                                    isSubDrop ? 'ring-2 ring-white bg-black/25' : ''
+                                  }`}
+                                  style={{backgroundColor: theme.subEventBg}}
+                                >
+                                  {se.title}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
 
@@ -2660,18 +2826,26 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         <div
                           data-no-drag="true"
                           data-week-popover="true"
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => e.stopPropagation()}
-                          className={`absolute top-full z-50 mt-1 w-64 rounded-xl border bg-white p-3 shadow-2xl ${
+                          className={`absolute top-full z-50 mt-1 w-64 rounded-xl border bg-white p-3 text-slate-900 shadow-2xl ${
                             popoutLeftSide ? 'right-0' : 'left-0'
                           }`}
-                          style={{borderColor: theme.lightBorder}}
+                          style={{
+                            borderColor: theme.lightBorder,
+                            ...subQuickAddDrag.dragStyle,
+                          }}
                         >
-                          <div className="mb-2 flex items-center justify-between gap-2">
+                          <div
+                            onPointerDown={subQuickAddDrag.onDragHandlePointerDown}
+                            className="mb-2 flex cursor-grab touch-none items-center justify-between gap-2 select-none active:cursor-grabbing"
+                          >
                             <span
-                              className="truncate text-xs font-semibold"
-                              style={{color: theme.lightText}}
+                              className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-semibold"
+                              style={{color: darkMode ? theme.lightBg : theme.lightText}}
                             >
-                              Untertermin für {occ.title}
+                              <GripHorizontal className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                              <span className="truncate">Untertermin für {occ.title}</span>
                             </span>
                             <button
                               type="button"
@@ -2753,18 +2927,26 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         <div
                           data-no-drag="true"
                           data-week-popover="true"
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => e.stopPropagation()}
-                          className={`absolute top-full z-50 mt-1 w-64 rounded-xl border bg-white p-3 shadow-2xl ${
+                          className={`absolute top-full z-50 mt-1 w-64 rounded-xl border bg-white p-3 text-slate-900 shadow-2xl ${
                             popoutLeftSide ? 'right-0' : 'left-0'
                           }`}
-                          style={{borderColor: theme.lightBorder}}
+                          style={{
+                            borderColor: theme.lightBorder,
+                            ...quickAddDrag.dragStyle,
+                          }}
                         >
-                          <div className="mb-2 flex items-center justify-between gap-2">
+                          <div
+                            onPointerDown={quickAddDrag.onDragHandlePointerDown}
+                            className="mb-2 flex cursor-grab touch-none items-center justify-between gap-2 select-none active:cursor-grabbing"
+                          >
                             <span
-                              className="truncate text-xs font-semibold"
-                              style={{color: theme.lightText}}
+                              className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-semibold"
+                              style={{color: darkMode ? theme.lightBg : theme.lightText}}
                             >
-                              To-Do für {occ.title}
+                              <GripHorizontal className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                              <span className="truncate">To-Do für {occ.title}</span>
                             </span>
                             <button
                               type="button"
@@ -2855,7 +3037,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         <div
                           data-no-drag="true"
                           data-week-popover="true"
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => e.stopPropagation()}
+                          style={popoutDrag.dragStyle}
                           className={`absolute z-50 flex max-h-[420px] w-72 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl sm:w-80 ${
                             popoutBottomAlign ? 'bottom-0' : 'top-0'
                           } ${popoutLeftSide ? 'right-full mr-2' : 'left-full ml-3.5'}`}
@@ -2879,29 +3063,47 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               const isClickedFocus =
                                 activePopoutForThis.focusedItemId === todo.id;
                               const isRecent = recentlyMovedTodoId === todo.id;
+                              const isRenaming = editingTodoId === todo.id;
 
                               return (
                                 <div
                                   key={todo.id}
+                                  draggable={!isRenaming}
+                                  onDragStart={(e) => {
+                                    e.stopPropagation();
+                                    setDraggingTodoId(todo.id);
+                                    e.dataTransfer.setData('text/plain', todo.id);
+                                    e.dataTransfer.effectAllowed = 'move';
+                                  }}
+                                  onDragEnd={() => {
+                                    setDraggingTodoId(null);
+                                    setDropTarget(null);
+                                  }}
                                   className={`rounded-lg border p-2 transition-all ${
                                     isRecent
                                       ? 'border-blue-500 bg-blue-50/70 ring-2 ring-blue-500'
                                       : isClickedFocus
                                         ? 'ring-2 ring-blue-300/80'
                                         : ''
-                                  }`}
+                                  } ${draggingTodoId === todo.id ? 'opacity-50' : ''}`}
                                   style={{
                                     backgroundColor: isRecent ? undefined : theme.lightBg,
                                     borderColor: isRecent ? undefined : theme.lightBorder,
+                                    color: isRecent ? undefined : theme.lightText,
                                   }}
                                 >
                                   {sub && (
-                                    <div className="mb-1 text-[10px] font-medium text-slate-500">
+                                    <div
+                                      className={`mb-1 text-[10px] font-medium ${
+                                        isRecent ? 'text-slate-500' : 'opacity-75'
+                                      }`}
+                                    >
                                       Untertermin: {sub.title}
                                     </div>
                                   )}
                                   <div className="flex items-start justify-between gap-1.5">
-                                    <div className="flex min-w-0 flex-1 items-start gap-2 text-left">
+                                    <div className="flex min-w-0 flex-1 items-start gap-1.5 text-left">
+                                      <GripVertical className="mt-1 h-3 w-3 shrink-0 cursor-grab opacity-45 hover:opacity-100" />
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -2917,7 +3119,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                         {done && <Check className="h-3 w-3" />}
                                       </button>
 
-                                      {editingTodoId === todo.id ? (
+                                      {isRenaming ? (
                                         <input
                                           type="text"
                                           autoFocus
@@ -2967,8 +3169,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                           }}
                                           className={`min-w-0 flex-1 cursor-text text-xs font-medium ${
                                             done
-                                              ? 'text-slate-400 line-through'
-                                              : 'text-slate-900'
+                                              ? 'line-through opacity-55'
+                                              : isRecent
+                                                ? 'text-slate-900'
+                                                : ''
                                           }`}
                                           title="Doppelklick: Name ändern"
                                         >
@@ -2989,8 +3193,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                             }
                                             className={`rounded p-1 ${
                                               todo.is_starred
-                                                ? 'text-amber-500 hover:bg-white/70'
-                                                : 'text-slate-400 hover:bg-white/70 hover:text-amber-500'
+                                                ? 'text-amber-500 hover:bg-black/10'
+                                                : isRecent
+                                                  ? 'text-slate-400 hover:bg-white/70 hover:text-amber-500'
+                                                  : 'opacity-45 hover:bg-black/10 hover:opacity-100 hover:text-amber-600'
                                             }`}
                                             title={
                                               todo.is_starred
@@ -3028,7 +3234,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                             pickerOpen ? null : `pop::${todo.id}`
                                           )
                                         }
-                                        className="shrink-0 rounded p-1 text-slate-500 hover:bg-white/70 hover:text-slate-900"
+                                        className={`shrink-0 rounded p-1 ${
+                                          isRecent
+                                            ? 'text-slate-500 hover:bg-white/70 hover:text-slate-900'
+                                            : 'opacity-65 hover:bg-black/10 hover:opacity-100'
+                                        }`}
                                         title="Anderem Termin / Untertermin zuweisen"
                                         aria-label="Zuweisen"
                                       >
@@ -3060,8 +3270,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             return (
                               <>
                                 {/* Header */}
-                                <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5">
+                                <div
+                                  onPointerDown={popoutDrag.onDragHandlePointerDown}
+                                  className="flex cursor-grab touch-none items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5 select-none active:cursor-grabbing"
+                                >
                                   <div className="flex min-w-0 items-center gap-2">
+                                    <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                                     <span
                                       className="h-2.5 w-2.5 shrink-0 rounded-full"
                                       style={{backgroundColor: occ.colorHex}}
@@ -3176,26 +3390,27 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                               style={{
                                                 backgroundColor: theme.lightBg,
                                                 borderColor: theme.lightBorder,
+                                                color: theme.lightText,
                                               }}
                                             >
                                               <div className="flex min-w-0 items-center gap-1.5">
                                                 {att.type === 'link' ? (
-                                                  <Link2 className="h-3 w-3 shrink-0 text-slate-600" />
+                                                  <Link2 className="h-3 w-3 shrink-0 opacity-75" />
                                                 ) : (
-                                                  <FileText className="h-3 w-3 shrink-0 text-slate-600" />
+                                                  <FileText className="h-3 w-3 shrink-0 opacity-75" />
                                                 )}
                                                 <div className="min-w-0">
                                                   {sub && (
-                                                    <div className="text-[10px] text-slate-500">
+                                                    <div className="text-[10px] opacity-75">
                                                       Untertermin: {sub.title}
                                                     </div>
                                                   )}
-                                                  <div className="truncate text-xs font-medium text-slate-900">
+                                                  <div className="truncate text-xs font-medium">
                                                     {att.title}
                                                   </div>
                                                 </div>
                                               </div>
-                                              <ExternalLink className="h-3 w-3 shrink-0 text-slate-400" />
+                                              <ExternalLink className="h-3 w-3 shrink-0 opacity-65" />
                                             </button>
                                           );
                                         })}

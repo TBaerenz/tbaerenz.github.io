@@ -4,7 +4,9 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  GripHorizontal,
 } from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 import {parseLocalDate, toLocalDateStr} from '../utils/date';
 
 const MONTH_NAMES_FULL = [
@@ -61,6 +63,7 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
   const [yearRangeStart, setYearRangeStart] = useState(
     Math.floor(initialDate.getFullYear() / 12) * 12
   );
+  const {dragStyle, onDragHandlePointerDown} = useDraggableFloating(true);
 
   const displayedSet = useMemo(() => new Set(displayedDates), [displayedDates]);
 
@@ -100,13 +103,18 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
   return (
     <div
       data-week-popover="true"
+      style={dragStyle}
+      onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       className="absolute left-0 top-full z-50 mt-1.5 w-72 rounded-2xl border border-slate-200 bg-white p-3 text-slate-900 shadow-2xl sm:w-80"
     >
       {mode === 'days' && (
         <>
           {/* Header with 1-click Year & Month jumps + Month/Year grid triggers */}
-          <div className="mb-2.5 flex items-center justify-between gap-1">
+          <div
+            onPointerDown={onDragHandlePointerDown}
+            className="mb-2.5 flex cursor-grab touch-none items-center justify-between gap-1 select-none active:cursor-grabbing"
+          >
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
@@ -260,7 +268,10 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
 
       {mode === 'months' && (
         <>
-          <div className="mb-3 flex items-center justify-between">
+          <div
+            onPointerDown={onDragHandlePointerDown}
+            className="mb-3 flex cursor-grab touch-none items-center justify-between select-none active:cursor-grabbing"
+          >
             <button
               type="button"
               onClick={() => shiftYear(-1)}
@@ -322,7 +333,10 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
 
       {mode === 'years' && (
         <>
-          <div className="mb-3 flex items-center justify-between">
+          <div
+            onPointerDown={onDragHandlePointerDown}
+            className="mb-3 flex cursor-grab touch-none items-center justify-between select-none active:cursor-grabbing"
+          >
             <button
               type="button"
               onClick={() => setYearRangeStart((y) => y - 12)}
@@ -331,8 +345,11 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="font-mono-tabular text-xs font-bold text-slate-900">
-              {yearRangeStart} – {yearRangeStart + 11}
+            <span className="font-mono-tabular inline-flex items-center gap-1 text-xs font-bold text-slate-900">
+              <GripHorizontal className="h-3 w-3 text-slate-400" />
+              <span>
+                {yearRangeStart} – {yearRangeStart + 11}
+              </span>
             </span>
             <button
               type="button"

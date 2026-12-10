@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {Clock, X} from 'lucide-react';
+import {Clock, GripHorizontal, X} from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 
 interface ClockTimePickerProps {
   value: string; // 'HH:MM' or '' when allowEmpty
@@ -48,6 +49,7 @@ export const ClockTimePicker: React.FC<ClockTimePickerProps> = ({
   const [mode, setMode] = useState<'hour' | 'minute'>('hour');
   const [draftHour, setDraftHour] = useState<number>(() => parseHHMM(value).hour);
   const [draftMinute, setDraftMinute] = useState<number>(() => parseHHMM(value).minute);
+  const {dragStyle, onDragHandlePointerDown} = useDraggableFloating(open);
 
   const dialRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
@@ -207,15 +209,20 @@ export const ClockTimePicker: React.FC<ClockTimePickerProps> = ({
               data-day-popover="true"
               data-week-popover="true"
               data-no-drag="true"
+              style={dragStyle}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
               className="w-[300px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl select-none"
             >
               {/* Header with clickable Hour / Minute digital readout */}
-              <div className="border-b border-slate-100 bg-slate-50/80 px-4 py-3">
+              <div
+                onPointerDown={onDragHandlePointerDown}
+                className="cursor-grab touch-none border-b border-slate-100 bg-slate-50/80 px-4 py-3 active:cursor-grabbing"
+              >
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-slate-500">
-                    {mode === 'hour' ? 'Stunde wählen' : 'Minute wählen'}
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                    <GripHorizontal className="h-3.5 w-3.5 text-slate-400" />
+                    <span>{mode === 'hour' ? 'Stunde wählen' : 'Minute wählen'}</span>
                   </span>
                   <button
                     type="button"

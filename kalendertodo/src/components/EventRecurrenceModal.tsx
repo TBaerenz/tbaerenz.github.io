@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
-import {Repeat, X} from 'lucide-react';
+import {GripHorizontal, Repeat, X} from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 import type {EventOccurrence, RecurrenceRule} from '../types/planner';
 import {parseLocalDate} from '../utils/date';
 import {formatRecurrenceSummary} from '../utils/recurrence';
@@ -37,6 +38,10 @@ export function EventRecurrenceModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [occurrence, onClose]);
 
+  const {dragStyle, onDragHandlePointerDown} = useDraggableFloating(
+    occurrence?.occurrenceKey ?? null
+  );
+
   if (!occurrence) return null;
 
   const defaultWeekday = parseLocalDate(occurrence.originalDate).getDay();
@@ -49,13 +54,18 @@ export function EventRecurrenceModal({
       }}
     >
       <div
+        style={dragStyle}
         className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-3 flex items-start justify-between gap-2">
+        <div
+          onPointerDown={onDragHandlePointerDown}
+          className="mb-3 flex cursor-grab touch-none items-start justify-between gap-2 select-none active:cursor-grabbing"
+        >
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+              <GripHorizontal className="h-4 w-4 shrink-0 text-slate-400" />
               <Repeat className="h-4 w-4 shrink-0 text-blue-600" />
               <span>Wiederholung einstellen</span>
             </div>

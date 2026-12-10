@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
-import {Ban, RotateCcw, Trash2, X} from 'lucide-react';
+import {Ban, GripHorizontal, RotateCcw, Trash2, X} from 'lucide-react';
+import {useDraggableFloating} from '../hooks/useDraggableFloating';
 
 interface DeleteChoiceModalProps {
   isOpen: boolean;
@@ -43,6 +44,8 @@ export function DeleteChoiceModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onCancel]);
 
+  const {dragStyle, onDragHandlePointerDown} = useDraggableFloating(isOpen);
+
   if (!isOpen) return null;
 
   const effectiveScope: 'single' | 'series' = isRecurring ? scope : 'series';
@@ -55,14 +58,21 @@ export function DeleteChoiceModal({
       }}
     >
       <div
+        style={dragStyle}
         className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3">
+        <div
+          onPointerDown={onDragHandlePointerDown}
+          className="flex cursor-grab touch-none items-start justify-between gap-3 select-none active:cursor-grabbing"
+        >
           <div>
-            <h3 className="text-base font-bold text-slate-900">
-              {isCancelled ? 'Ausgefallenen Termin verwalten' : 'Termin entfernen oder absagen?'}
+            <h3 className="flex items-center gap-1.5 text-base font-bold text-slate-900">
+              <GripHorizontal className="h-4 w-4 shrink-0 text-slate-400" />
+              <span>
+                {isCancelled ? 'Ausgefallenen Termin verwalten' : 'Termin entfernen oder absagen?'}
+              </span>
             </h3>
             <p className="mt-1 line-clamp-2 text-sm text-slate-600">„{itemTitle}“</p>
           </div>
