@@ -45,6 +45,7 @@ import {
   nextTodoPriority,
   normalizeTodoPriority,
 } from '../utils/recurrence';
+import {TodoMovePopover} from './TodoMovePopover';
 
 type ScopeMode = 'day' | 'multi' | 'range' | 'all';
 type SortMode = 'chronological' | 'priority';
@@ -462,6 +463,33 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
     return list;
   }, [scopeDates, occurrencesByDate, allTodos, scopeMode, todayStr]);
 
+  const getOccurrencesForDate = useCallback(
+    (dateStr: string) => {
+      const existing = occurrencesByDate.get(dateStr);
+      if (existing) return existing;
+      return expandEventsForDates(
+        events,
+        exceptions,
+        categories,
+        subEvents,
+        allTodos,
+        attachments,
+        [dateStr]
+      )
+        .filter((o) => o.displayDate === dateStr)
+        .sort((a, b) => a.startMinutes - b.startMinutes);
+    },
+    [
+      occurrencesByDate,
+      events,
+      exceptions,
+      categories,
+      subEvents,
+      allTodos,
+      attachments,
+    ]
+  );
+
   const filteredRows = useMemo(() => {
     return rows.filter((row) => {
       if (starredOnly && !row.todo.is_starred) return false;
@@ -811,7 +839,6 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
                 );
 
                 const renderTodoRow = (row: UnifiedTodoRow) => {
-                  const dayOccs = occurrencesByDate.get(row.dateStr) || [];
                   const done = isTodoCompletedOnDate(
                     completions,
                     row.todo.id,
@@ -1177,111 +1204,16 @@ export const TodoListView: React.FC<TodoListViewProps> = ({
 
                       {/* Target Picker Popover */}
                       {isAssignOpen && (
-                        <div
-                          data-list-popover="true"
-                          className="mt-2 rounded-xl border border-slate-200 bg-slate-50 p-2 text-xs shadow-sm"
-                        >
-                          <div className="mb-1 flex items-center justify-between px-1">
-                            <span className="text-[10px] font-semibold text-slate-500">
-                              Termin / Untertermin zuweisen
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setAssignRowKey(null)}
-                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </div>
-                          <div className="max-h-48 space-y-0.5 overflow-y-auto">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await onReassignTodo(
-                                  row.todo.id,
-                                  null,
-                                  null,
-                                  row.dateStr
-                                );
-                                setAssignRowKey(null);
-                              }}
-                              className={`flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-white ${
-                                row.todo.event_id === null
-                                  ? 'font-semibold text-blue-600'
-                                  : 'text-slate-700'
-                              }`}
-                            >
-                              <span>Loses Tages-To-Do</span>
-                              {row.todo.event_id === null && <Check className="h-3 w-3" />}
-                            </button>
-
-                            {dayOccs.length === 0 ? (
-                              <div className="px-2 py-1 text-[11px] text-slate-400">
-                                Keine Termine an diesem Tag.
-                              </div>
-                            ) : (
-                              dayOccs.map((occ) => {
-                                const isCurEv =
-                                  row.todo.event_id === occ.event.id &&
-                                  row.todo.sub_event_id === null;
-                                return (
-                                  <div key={occ.occurrenceKey} className="space-y-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        await onReassignTodo(
-                                          row.todo.id,
-                                          occ.event.id,
-                                          null,
-                                          row.dateStr
-                                        );
-                                        setAssignRowKey(null);
-                                      }}
-                                      className={`flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-white ${
-                                        isCurEv
-                                          ? 'font-semibold text-blue-600'
-                                          : 'font-medium text-slate-800'
-                                      }`}
-                                    >
-                                      <span className="truncate">{occ.title}</span>
-                                      {isCurEv && <Check className="h-3 w-3 shrink-0" />}
-                                    </button>
-                                    {occ.subEvents.map((se) => {
-                                      const isCurSub =
-                                        row.todo.event_id === occ.event.id &&
-                                        row.todo.sub_event_id === se.id;
-                                      return (
-                                        <button
-                                          key={se.id}
-                                          type="button"
-                                          onClick={async () => {
-                                            await onReassignTodo(
-                                              row.todo.id,
-                                              occ.event.id,
-                                              se.id,
-                                              row.dateStr
-                                            );
-                                            setAssignRowKey(null);
-                                          }}
-                                          className={`flex w-full items-center justify-between rounded py-0.5 pl-5 pr-2 text-left hover:bg-white ${
-                                            isCurSub
-                                              ? 'font-semibold text-blue-600'
-                                              : 'text-slate-600'
-                                          }`}
-                                        >
-                                          <span className="truncate">↳ {se.title}</span>
-                                          {isCurSub && (
-                                            <Check className="h-3 w-3 shrink-0" />
-                                          )}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                );
-                              })
-                            )}
-                          </div>
-                        </div>
+                        <TodoMovePopover
+                          todo={row.todo}
+                          defaultDate={row.dateStr}
+                          getOccurrencesForDate={getOccurrencesForDate}
+                          onSelectTarget={(evId, subId, targetDate) =>
+                            onReassignTodo(row.todo.id, evId, subId, targetDate)
+                          }
+                          onClose={() => setAssignRowKey(null)}
+                          popoverDataAttr="list"
+                        />
                       )}
                     </motion.div>
                   );

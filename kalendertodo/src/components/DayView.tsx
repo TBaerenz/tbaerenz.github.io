@@ -60,6 +60,7 @@ import {
 } from '../utils/recurrence';
 import {ClockTimePicker} from './ClockTimePicker';
 import {ColorWheel} from './ColorWheel';
+import {TodoMovePopover} from './TodoMovePopover';
 
 interface DayViewProps {
   selectedDate: string;
@@ -138,6 +139,7 @@ interface DayViewProps {
   onDeleteTodo: (todoId: string) => Promise<void>;
   onOpenLooseTodoRecurrence: (todo: TodoItem) => void;
   onOpenAttachment: (att: AttachmentItem) => void;
+  getOccurrencesForDate?: (dateStr: string) => EventOccurrence[];
   darkMode?: boolean;
 }
 
@@ -205,6 +207,7 @@ export const DayView: React.FC<DayViewProps> = ({
   onDeleteTodo,
   onOpenLooseTodoRecurrence,
   onOpenAttachment,
+  getOccurrencesForDate,
   darkMode = false,
 }) => {
   const [nowTime, setNowTime] = useState<Date>(() => new Date());
@@ -1202,80 +1205,22 @@ export const DayView: React.FC<DayViewProps> = ({
   const renderAssignPopover = (todo: TodoItem) => {
     if (assignPopoverTodoId !== todo.id) return null;
     return (
-      <div
-        data-day-popover="true"
-        onClick={(e) => e.stopPropagation()}
-        className="mt-2 rounded-lg border border-slate-200 bg-white p-2 text-xs shadow-lg"
-      >
-        <div className="mb-1 flex items-center justify-between px-1">
-          <span className="text-[10px] font-semibold text-slate-500">
-            Termin / Untertermin zuweisen
-          </span>
-          <button
-            type="button"
-            onClick={() => setAssignPopoverTodoId(null)}
-            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </div>
-        <div className="max-h-48 space-y-0.5 overflow-y-auto">
-          <button
-            type="button"
-            onClick={async () => {
-              await onReassignTodo(todo.id, null, null, selectedDate);
-              setAssignPopoverTodoId(null);
-            }}
-            className={`flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] hover:bg-slate-50 ${
-              todo.event_id === null ? 'font-semibold text-blue-600' : 'text-slate-700'
-            }`}
-          >
-            <span>Loses Tages-To-Do</span>
-            {todo.event_id === null && <Check className="h-3 w-3" />}
-          </button>
-          {dayOccurrences.map((occ) => {
-            const isCurrentEvent =
-              todo.event_id === occ.event.id && todo.sub_event_id === null;
-            return (
-              <div key={occ.occurrenceKey} className="space-y-0.5">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onReassignTodo(todo.id, occ.event.id, null, selectedDate);
-                    setAssignPopoverTodoId(null);
-                  }}
-                  className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-[11px] hover:bg-slate-50 ${
-                    isCurrentEvent ? 'font-semibold text-blue-600' : 'font-medium text-slate-800'
-                  }`}
-                >
-                  <span className="truncate">{occ.title}</span>
-                  {isCurrentEvent && <Check className="h-3 w-3 shrink-0" />}
-                </button>
-                {occ.subEvents.map((se) => {
-                  const isCurrentSub =
-                    todo.event_id === occ.event.id && todo.sub_event_id === se.id;
-                  return (
-                    <button
-                      key={se.id}
-                      type="button"
-                      onClick={async () => {
-                        await onReassignTodo(todo.id, occ.event.id, se.id, selectedDate);
-                        setAssignPopoverTodoId(null);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 rounded py-0.5 pl-5 pr-2 text-left text-[11px] hover:bg-slate-50 ${
-                        isCurrentSub ? 'font-semibold text-blue-600' : 'text-slate-600'
-                      }`}
-                    >
-                      <span className="truncate">↳ {se.title}</span>
-                      {isCurrentSub && <Check className="h-3 w-3 shrink-0" />}
-                    </button>
-                  );
-                })}
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      <TodoMovePopover
+        todo={todo}
+        defaultDate={selectedDate}
+        getOccurrencesForDate={(d) =>
+          getOccurrencesForDate
+            ? getOccurrencesForDate(d)
+            : d === selectedDate
+            ? dayOccurrences
+            : occurrences.filter((o) => o.displayDate === d)
+        }
+        onSelectTarget={(evId, subId, targetDate) =>
+          onReassignTodo(todo.id, evId, subId, targetDate)
+        }
+        onClose={() => setAssignPopoverTodoId(null)}
+        popoverDataAttr="day"
+      />
     );
   };
 
@@ -1695,7 +1640,7 @@ export const DayView: React.FC<DayViewProps> = ({
                   </motion.div>
 
                   {assignPopoverTodoId === todo.id && (
-                    <div className="absolute left-0 top-full z-50 w-60">
+                    <div className="absolute left-0 top-full z-50 w-72">
                       {renderAssignPopover(todo)}
                     </div>
                   )}

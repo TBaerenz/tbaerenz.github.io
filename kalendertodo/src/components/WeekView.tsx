@@ -56,6 +56,7 @@ import {
 } from '../utils/recurrence';
 import {ClockTimePicker} from './ClockTimePicker';
 import {ColorWheel} from './ColorWheel';
+import {TodoMovePopover} from './TodoMovePopover';
 import {WeekDatePicker} from './WeekDatePicker';
 
 interface WeekViewProps {
@@ -116,6 +117,7 @@ interface WeekViewProps {
   ) => Promise<void>;
   onOpenLooseTodoRecurrence?: (todo: TodoItem) => void;
   onOpenAttachment: (att: AttachmentItem) => void;
+  getOccurrencesForDate?: (dateStr: string) => EventOccurrence[];
   darkMode?: boolean;
 }
 
@@ -197,6 +199,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   onUpdateTodoFields,
   onOpenLooseTodoRecurrence,
   onOpenAttachment,
+  getOccurrencesForDate,
   darkMode = false,
 }) => {
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
@@ -1403,66 +1406,37 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 </button>
                               )}
 
-                              {dayOccs.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setAssignPickerTodoId(
-                                      pickerOpen ? null : `loose::${todo.id}`
-                                    )
-                                  }
-                                  className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
-                                  title="Einem Termin oder Untertermin zuweisen"
-                                  aria-label="Termin zuweisen"
-                                >
-                                  <ArrowRightLeft className="h-3 w-3" />
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                data-week-popover-trigger="true"
+                                onClick={() =>
+                                  setAssignPickerTodoId(
+                                    pickerOpen ? null : `loose::${todo.id}`
+                                  )
+                                }
+                                className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                                title="Verschieben / Termin zuweisen"
+                                aria-label="Verschieben"
+                              >
+                                <ArrowRightLeft className="h-3 w-3" />
+                              </button>
                             </div>
 
                             {pickerOpen && (
-                              <div className="ml-5 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-[11px]">
-                                <div className="mb-1 px-1 text-[10px] font-semibold text-slate-500">
-                                  Zuweisen zu:
-                                </div>
-                                {dayOccs.map((occItem) => (
-                                  <div key={occItem.occurrenceKey} className="space-y-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        await onReassignTodo(
-                                          todo.id,
-                                          occItem.event.id,
-                                          null,
-                                          dateStr
-                                        );
-                                        setAssignPickerTodoId(null);
-                                      }}
-                                      className="flex w-full items-center justify-between rounded px-1.5 py-1 text-left font-medium text-slate-800 hover:bg-white"
-                                    >
-                                      <span className="truncate">{occItem.title}</span>
-                                    </button>
-                                    {occItem.subEvents.map((se) => (
-                                      <button
-                                        key={se.id}
-                                        type="button"
-                                        onClick={async () => {
-                                          await onReassignTodo(
-                                            todo.id,
-                                            occItem.event.id,
-                                            se.id,
-                                            dateStr
-                                          );
-                                          setAssignPickerTodoId(null);
-                                        }}
-                                        className="flex w-full items-center rounded py-0.5 pl-4 pr-1.5 text-left text-slate-600 hover:bg-white"
-                                      >
-                                        <span className="truncate">↳ {se.title}</span>
-                                      </button>
-                                    ))}
-                                  </div>
-                                ))}
-                              </div>
+                              <TodoMovePopover
+                                todo={todo}
+                                defaultDate={dateStr}
+                                getOccurrencesForDate={(d) =>
+                                  getOccurrencesForDate
+                                    ? getOccurrencesForDate(d)
+                                    : occurrencesByDate.get(d) || []
+                                }
+                                onSelectTarget={(evId, subId, targetDate) =>
+                                  onReassignTodo(todo.id, evId, subId, targetDate)
+                                }
+                                onClose={() => setAssignPickerTodoId(null)}
+                                popoverDataAttr="week"
+                              />
                             )}
                           </li>
                         );
@@ -3064,63 +3038,20 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   </div>
 
                                   {pickerOpen && (
-                                    <div className="mt-2 rounded-lg border border-slate-200 bg-white p-1.5 text-[11px]">
-                                      <button
-                                        type="button"
-                                        onClick={async () => {
-                                          await onReassignTodo(
-                                            todo.id,
-                                            null,
-                                            null,
-                                            occ.displayDate
-                                          );
-                                          setAssignPickerTodoId(null);
-                                        }}
-                                        className="w-full rounded px-1.5 py-1 text-left text-slate-600 hover:bg-slate-50"
-                                      >
-                                        Loses Tages-To-Do ({formatDayNumber(occ.displayDate)}.)
-                                      </button>
-                                      {dayOccs.map((targetOcc) => (
-                                        <div
-                                          key={targetOcc.occurrenceKey}
-                                          className="space-y-0.5"
-                                        >
-                                          <button
-                                            type="button"
-                                            onClick={async () => {
-                                              await onReassignTodo(
-                                                todo.id,
-                                                targetOcc.event.id,
-                                                null,
-                                                occ.displayDate
-                                              );
-                                              setAssignPickerTodoId(null);
-                                            }}
-                                            className="w-full truncate rounded px-1.5 py-1 text-left font-medium text-slate-800 hover:bg-slate-50"
-                                          >
-                                            {targetOcc.title}
-                                          </button>
-                                          {targetOcc.subEvents.map((se) => (
-                                            <button
-                                              key={se.id}
-                                              type="button"
-                                              onClick={async () => {
-                                                await onReassignTodo(
-                                                  todo.id,
-                                                  targetOcc.event.id,
-                                                  se.id,
-                                                  occ.displayDate
-                                                );
-                                                setAssignPickerTodoId(null);
-                                              }}
-                                              className="w-full truncate rounded py-0.5 pl-4 pr-1.5 text-left text-slate-600 hover:bg-slate-50"
-                                            >
-                                              ↳ {se.title}
-                                            </button>
-                                          ))}
-                                        </div>
-                                      ))}
-                                    </div>
+                                    <TodoMovePopover
+                                      todo={todo}
+                                      defaultDate={occ.displayDate}
+                                      getOccurrencesForDate={(d) =>
+                                        getOccurrencesForDate
+                                          ? getOccurrencesForDate(d)
+                                          : occurrencesByDate.get(d) || []
+                                      }
+                                      onSelectTarget={(evId, subId, targetDate) =>
+                                        onReassignTodo(todo.id, evId, subId, targetDate)
+                                      }
+                                      onClose={() => setAssignPickerTodoId(null)}
+                                      popoverDataAttr="week"
+                                    />
                                   )}
                                 </div>
                               );

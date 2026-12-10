@@ -379,6 +379,22 @@ export default function App() {
     [planner.data, visibleDates]
   );
 
+  const getOccurrencesForDate = useCallback(
+    (dateStr: string) =>
+      expandEventsForDates(
+        planner.data.events,
+        planner.data.exceptions,
+        planner.data.categories,
+        planner.data.subEvents,
+        planner.data.todos,
+        planner.data.attachments,
+        [dateStr]
+      )
+        .filter((o) => o.displayDate === dateStr)
+        .sort((a, b) => a.startMinutes - b.startMinutes),
+    [planner.data]
+  );
+
   const attachmentsModalOcc = useMemo(
     () =>
       attachmentsOccKey
@@ -554,6 +570,7 @@ export default function App() {
                   setLooseTodoRule(todo.recurrence_rule);
                 }}
                 onOpenAttachment={handleOpenAttachment}
+                getOccurrencesForDate={getOccurrencesForDate}
                 darkMode={planner.darkMode}
               />
             )}
@@ -595,6 +612,7 @@ export default function App() {
                   setLooseTodoRule(todo.recurrence_rule);
                 }}
                 onOpenAttachment={handleOpenAttachment}
+                getOccurrencesForDate={getOccurrencesForDate}
                 darkMode={planner.darkMode}
               />
             )}
