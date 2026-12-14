@@ -483,7 +483,42 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
   const suppressNextClickRef = useRef(false);
   const suppressClickTimerRef = useRef<number | null>(null);
+  const singleClickTimerRef = useRef<number | null>(null);
   const dismissTapRef = useRef<{x: number; y: number; timerId: number} | null>(null);
+  const clearSingleClickTimer = useCallback(() => {
+    if (singleClickTimerRef.current) {
+      window.clearTimeout(singleClickTimerRef.current);
+      singleClickTimerRef.current = null;
+    }
+  }, []);
+  const toggleEventPopout = useCallback((occKey: string) => {
+    setQuickAdd(null);
+    setSubQuickAdd(null);
+    setOpenLooseDay(null);
+    setAssignPickerTodoId(null);
+    setEditingTitleOccKey(null);
+    setEditingTimeOccKey(null);
+    setEditingCatOccKey(null);
+    setSettingsMenuOccKey(null);
+    setPopout((prev) => {
+      if (prev?.occurrenceKey === occKey) {
+        setPopoutShowDone(false);
+        return null;
+      }
+      setPopoutShowDone(false);
+      return {occurrenceKey: occKey};
+    });
+  }, []);
+  const scheduleSingleClickPopout = useCallback(
+    (occKey: string) => {
+      clearSingleClickTimer();
+      singleClickTimerRef.current = window.setTimeout(() => {
+        singleClickTimerRef.current = null;
+        toggleEventPopout(occKey);
+      }, 220);
+    },
+    [clearSingleClickTimer, toggleEventPopout]
+  );
   const triggerSuppressNextClick = useCallback(() => {
     suppressNextClickRef.current = true;
     if (suppressClickTimerRef.current) {
@@ -521,6 +556,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
       document.removeEventListener('pointermove', handleDocPointerMoveCancelDismiss, true);
       if (suppressClickTimerRef.current) {
         window.clearTimeout(suppressClickTimerRef.current);
+      }
+      if (singleClickTimerRef.current) {
+        window.clearTimeout(singleClickTimerRef.current);
       }
       if (dismissTapRef.current) {
         window.clearTimeout(dismissTapRef.current.timerId);
@@ -827,6 +865,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
     const finishMove = (moveState: Extract<DragInteraction, {mode: 'move'}>) => {
       if (moveState.hasMoved) {
+        clearSingleClickTimer();
         triggerSuppressNextClick();
         const targetDate = displayedDates[moveState.currentDayIndex];
         if (targetDate) {
@@ -971,7 +1010,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
       } else if (activeDrag.mode === 'move') {
         const dx = Math.abs(e.clientX - activeDrag.startClientX);
         const dy = Math.abs(e.clientY - activeDrag.startClientY);
-        const moved = activeDrag.hasMoved || dx > 5 || dy > 5;
+        const moved = activeDrag.hasMoved || dx > 8 || dy > 8;
         const nextDay = xToDayIndex(e.clientX, e.clientY);
         const pointerMins = yToMinutes(e.clientX, e.clientY);
         const nextStart = clampMinutes(
@@ -2358,7 +2397,6 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           color: cardSurfaceText,
                         }}
                         onClick={(e) => {
-                          if (!isMobile) return;
                           if (suppressNextClickRef.current) return;
                           if (
                             (e.target as HTMLElement).closest(
@@ -2368,22 +2406,8 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             return;
                           }
                           e.stopPropagation();
-                          setQuickAdd(null);
-                          setSubQuickAdd(null);
-                          setOpenLooseDay(null);
-                          setAssignPickerTodoId(null);
-                          setEditingTitleOccKey(null);
-                          setEditingTimeOccKey(null);
-                          setEditingCatOccKey(null);
-                          if (popout?.occurrenceKey === occ.occurrenceKey) {
-                            setPopout(null);
-                            setPopoutShowDone(false);
-                          } else {
-                            setPopoutShowDone(false);
-                            setPopout({
-                              occurrenceKey: occ.occurrenceKey,
-                            });
-                          }
+                          clearSingleClickTimer();
+                          toggleEventPopout(occ.occurrenceKey);
                         }}
                         onPointerDown={(e) => {
                           if (e.button !== 0) return;
@@ -2476,11 +2500,23 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                     : (e) => {
                                         if (suppressNextClickRef.current) return;
                                         e.stopPropagation();
+                                        scheduleSingleClickPopout(occ.occurrenceKey);
+                                      }
+                                }
+                                onDoubleClick={
+                                  isMobile
+                                    ? undefined
+                                    : (e) => {
+                                        if (suppressNextClickRef.current) return;
+                                        e.stopPropagation();
+                                        clearSingleClickTimer();
                                         setPopout(null);
                                         setQuickAdd(null);
                                         setSubQuickAdd(null);
                                         setOpenLooseDay(null);
                                         setAssignPickerTodoId(null);
+                                        setSettingsMenuOccKey(null);
+                                        setEditingTitleOccKey(null);
                                         setEditingTimeOccKey(null);
                                         setEditingCatOccKey(
                                           isEditingCat ? null : occ.occurrenceKey
@@ -2492,7 +2528,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   isMobile ? '' : 'cursor-pointer'
                                 }`}
                                 style={{backgroundColor: occ.colorHex}}
-                                title={isMobile ? undefined : 'Klicken: Kategorie / Farbe ändern'}
+                                title={
+                                  isMobile
+                                    ? undefined
+                                    : 'Klick: Details · Doppelklick: Kategorie / Farbe ändern'
+                                }
                               />
                             )}
                             {isEditingTitle && !isMobile ? (
@@ -2517,28 +2557,45 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               />
                             ) : (
                               <span
+                                data-week-popover-trigger={isMobile ? undefined : 'true'}
+                                data-popover-owner={isMobile ? undefined : `occ:${occ.occurrenceKey}`}
                                 onClick={
                                   isMobile
                                     ? undefined
                                     : (e) => {
                                         if (suppressNextClickRef.current) return;
                                         e.stopPropagation();
+                                        scheduleSingleClickPopout(occ.occurrenceKey);
+                                      }
+                                }
+                                onDoubleClick={
+                                  isMobile
+                                    ? undefined
+                                    : (e) => {
+                                        if (suppressNextClickRef.current) return;
+                                        e.stopPropagation();
+                                        clearSingleClickTimer();
                                         setPopout(null);
                                         setQuickAdd(null);
                                         setSubQuickAdd(null);
                                         setOpenLooseDay(null);
                                         setAssignPickerTodoId(null);
+                                        setSettingsMenuOccKey(null);
                                         setEditingTimeOccKey(null);
                                         setEditingCatOccKey(null);
                                         setEditingTitleVal(occ.title);
                                         setEditingTitleOccKey(occ.occurrenceKey);
                                       }
                                 }
-                                className={`${isMobile ? '' : 'cursor-text '}text-[11px] font-semibold leading-tight sm:text-xs ${
+                                className={`${isMobile ? '' : 'cursor-pointer '}text-[11px] font-semibold leading-tight sm:text-xs ${
                                   occ.isCancelled ? 'line-through' : ''
                                 } ${!isCompact && heightPx >= 46 ? 'line-clamp-2' : 'truncate'}`}
                                 style={{flex: '0 1 auto', minWidth: 0}}
-                                title={isMobile ? undefined : 'Klicken: Titel bearbeiten'}
+                                title={
+                                  isMobile
+                                    ? undefined
+                                    : 'Klick: Details · Doppelklick: Titel bearbeiten'
+                                }
                               >
                                 {occ.title}
                               </span>
@@ -2609,11 +2666,23 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                         : (e) => {
                                             if (suppressNextClickRef.current) return;
                                             e.stopPropagation();
+                                            scheduleSingleClickPopout(occ.occurrenceKey);
+                                          }
+                                    }
+                                    onDoubleClick={
+                                      isMobile
+                                        ? undefined
+                                        : (e) => {
+                                            if (suppressNextClickRef.current) return;
+                                            e.stopPropagation();
+                                            clearSingleClickTimer();
                                             setPopout(null);
                                             setQuickAdd(null);
                                             setSubQuickAdd(null);
                                             setOpenLooseDay(null);
                                             setAssignPickerTodoId(null);
+                                            setSettingsMenuOccKey(null);
+                                            setEditingTitleOccKey(null);
                                             setEditingCatOccKey(null);
                                             setEditingStartVal(minutesToTimeStr(occ.startMinutes));
                                             setEditingEndVal(
@@ -2632,7 +2701,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                       flex: '0 1000 auto',
                                       minWidth: 0,
                                     }}
-                                    title={isMobile ? undefined : 'Klicken: Uhrzeit ändern'}
+                                    title={
+                                      isMobile
+                                        ? undefined
+                                        : 'Klick: Details · Doppelklick: Uhrzeit ändern'
+                                    }
                                   >
                                     {minutesToTimeStr(occ.startMinutes)}–
                                     {minutesToTimeStr(effectiveEndMinutes)}
@@ -2841,11 +2914,23 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                       : (e) => {
                                           if (suppressNextClickRef.current) return;
                                           e.stopPropagation();
+                                          scheduleSingleClickPopout(occ.occurrenceKey);
+                                        }
+                                  }
+                                  onDoubleClick={
+                                    isMobile
+                                      ? undefined
+                                      : (e) => {
+                                          if (suppressNextClickRef.current) return;
+                                          e.stopPropagation();
+                                          clearSingleClickTimer();
                                           setPopout(null);
                                           setQuickAdd(null);
                                           setSubQuickAdd(null);
                                           setOpenLooseDay(null);
                                           setAssignPickerTodoId(null);
+                                          setSettingsMenuOccKey(null);
+                                          setEditingTitleOccKey(null);
                                           setEditingCatOccKey(null);
                                           setEditingStartVal(minutesToTimeStr(occ.startMinutes));
                                           setEditingEndVal(
@@ -2859,7 +2944,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   className={`font-mono-tabular rounded ${
                                     isMobile ? '' : 'cursor-pointer hover:bg-black/10'
                                   }`}
-                                  title={isMobile ? undefined : 'Klicken: Uhrzeit ändern'}
+                                  title={
+                                    isMobile
+                                      ? undefined
+                                      : 'Klick: Details · Doppelklick: Uhrzeit ändern'
+                                  }
                                 >
                                   {minutesToTimeStr(occ.startMinutes)}–
                                   {minutesToTimeStr(effectiveEndMinutes)}
@@ -2874,11 +2963,23 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                     : (e) => {
                                         if (suppressNextClickRef.current) return;
                                         e.stopPropagation();
+                                        scheduleSingleClickPopout(occ.occurrenceKey);
+                                      }
+                                }
+                                onDoubleClick={
+                                  isMobile
+                                    ? undefined
+                                    : (e) => {
+                                        if (suppressNextClickRef.current) return;
+                                        e.stopPropagation();
+                                        clearSingleClickTimer();
                                         setPopout(null);
                                         setQuickAdd(null);
                                         setSubQuickAdd(null);
                                         setOpenLooseDay(null);
                                         setAssignPickerTodoId(null);
+                                        setSettingsMenuOccKey(null);
+                                        setEditingTitleOccKey(null);
                                         setEditingTimeOccKey(null);
                                         setEditingCatOccKey(
                                           isEditingCat ? null : occ.occurrenceKey
@@ -2889,7 +2990,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 className={`inline-flex items-center gap-0.5 rounded px-0.5 ${
                                   isMobile ? '' : 'cursor-pointer hover:bg-black/10'
                                 }`}
-                                title={isMobile ? undefined : 'Klicken: Kategorie / Farbe ändern'}
+                                title={
+                                  isMobile
+                                    ? undefined
+                                    : 'Klick: Details · Doppelklick: Kategorie / Farbe ändern'
+                                }
                               >
                                 <span
                                   className="h-1.5 w-1.5 shrink-0 rounded-full border border-white/40"

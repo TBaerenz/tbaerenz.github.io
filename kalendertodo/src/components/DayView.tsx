@@ -2656,20 +2656,26 @@ export const DayView: React.FC<DayViewProps> = ({
                         >
                           {isCompact && (
                             <span
-                              onClick={(e) => {
-                                if (suppressNextEventClickRef.current) return;
-                                e.stopPropagation();
-                                setEditingTimeOccKey(null);
-                                setEditingTitleOccKey(null);
-                                setEditingCatOccKey(
-                                  isEditingCat ? null : occ.occurrenceKey
-                                );
-                                setShowInlineColorWheel(false);
-                              }}
-                              data-day-popover-trigger="true"
-                              className="h-2.5 w-2.5 shrink-0 cursor-pointer rounded-full border border-white/50"
+                              onClick={
+                                !isSplitLayout
+                                  ? undefined
+                                  : (e) => {
+                                      if (suppressNextEventClickRef.current) return;
+                                      e.stopPropagation();
+                                      setEditingTimeOccKey(null);
+                                      setEditingTitleOccKey(null);
+                                      setEditingCatOccKey(
+                                        isEditingCat ? null : occ.occurrenceKey
+                                      );
+                                      setShowInlineColorWheel(false);
+                                    }
+                              }
+                              data-day-popover-trigger={isSplitLayout ? 'true' : undefined}
+                              className={`h-2.5 w-2.5 shrink-0 rounded-full border border-white/50 ${
+                                isSplitLayout ? 'cursor-pointer' : ''
+                              }`}
                               style={{backgroundColor: occ.colorHex}}
-                              title="Klicken: Kategorie / Farbe ändern"
+                              title={isSplitLayout ? 'Klicken: Kategorie / Farbe ändern' : undefined}
                             />
                           )}
 
@@ -2694,19 +2700,25 @@ export const DayView: React.FC<DayViewProps> = ({
                             />
                           ) : (
                             <h3
-                              onClick={(e) => {
-                                if (suppressNextEventClickRef.current) return;
-                                e.stopPropagation();
-                                setEditingTimeOccKey(null);
-                                setEditingCatOccKey(null);
-                                setEditingTitleVal(occ.title);
-                                setEditingTitleOccKey(occ.occurrenceKey);
-                              }}
-                              className={`cursor-text truncate text-sm font-semibold leading-tight ${
+                              onClick={
+                                !isSplitLayout
+                                  ? undefined
+                                  : (e) => {
+                                      if (suppressNextEventClickRef.current) return;
+                                      e.stopPropagation();
+                                      setEditingTimeOccKey(null);
+                                      setEditingCatOccKey(null);
+                                      setEditingTitleVal(occ.title);
+                                      setEditingTitleOccKey(occ.occurrenceKey);
+                                    }
+                              }
+                              className={`${
+                                isSplitLayout ? 'cursor-text ' : ''
+                              }truncate text-sm font-semibold leading-tight ${
                                 occ.isCancelled ? 'line-through' : ''
                               }`}
                               style={{flex: '0 1 auto', minWidth: 0}}
-                              title="Klicken: Titel bearbeiten"
+                              title={isSplitLayout ? 'Klicken: Titel bearbeiten' : undefined}
                             >
                               {occ.title}
                             </h3>
@@ -2769,27 +2781,33 @@ export const DayView: React.FC<DayViewProps> = ({
                                 </span>
                               ) : (
                                 <span
-                                  onClick={(e) => {
-                                    if (suppressNextEventClickRef.current) return;
-                                    e.stopPropagation();
-                                    setEditingCatOccKey(null);
-                                    setEditingTitleOccKey(null);
-                                    setEditingStartVal(minutesToTimeStr(occ.startMinutes));
-                                    setEditingEndVal(
-                                      minutesToTimeStr(occ.endMinutes) === '24:00'
-                                        ? '23:59'
-                                        : minutesToTimeStr(occ.endMinutes)
-                                    );
-                                    setEditingTimeOccKey(occ.occurrenceKey);
-                                  }}
-                                  data-day-popover-trigger="true"
-                                  className="font-mono-tabular cursor-pointer truncate rounded px-0.5 text-[11px] hover:bg-black/10"
+                                  onClick={
+                                    !isSplitLayout
+                                      ? undefined
+                                      : (e) => {
+                                          if (suppressNextEventClickRef.current) return;
+                                          e.stopPropagation();
+                                          setEditingCatOccKey(null);
+                                          setEditingTitleOccKey(null);
+                                          setEditingStartVal(minutesToTimeStr(occ.startMinutes));
+                                          setEditingEndVal(
+                                            minutesToTimeStr(occ.endMinutes) === '24:00'
+                                              ? '23:59'
+                                              : minutesToTimeStr(occ.endMinutes)
+                                          );
+                                          setEditingTimeOccKey(occ.occurrenceKey);
+                                        }
+                                  }
+                                  data-day-popover-trigger={isSplitLayout ? 'true' : undefined}
+                                  className={`font-mono-tabular truncate rounded px-0.5 text-[11px] ${
+                                    isSplitLayout ? 'cursor-pointer hover:bg-black/10' : ''
+                                  }`}
                                   style={{
                                     color: cardMutedText,
                                     flex: '0 1000 auto',
                                     minWidth: 0,
                                   }}
-                                  title="Klicken: Uhrzeit ändern"
+                                  title={isSplitLayout ? 'Klicken: Uhrzeit ändern' : undefined}
                                 >
                                   {minutesToTimeStr(occ.startMinutes)}–
                                   {minutesToTimeStr(endMins)}
@@ -2983,22 +3001,28 @@ export const DayView: React.FC<DayViewProps> = ({
                                 </span>
                               ) : (
                                 <span
-                                  data-day-popover-trigger="true"
-                                  onClick={(e) => {
-                                    if (suppressNextEventClickRef.current) return;
-                                    e.stopPropagation();
-                                    setEditingCatOccKey(null);
-                                    setEditingTitleOccKey(null);
-                                    setEditingStartVal(minutesToTimeStr(occ.startMinutes));
-                                    setEditingEndVal(
-                                      minutesToTimeStr(occ.endMinutes) === '24:00'
-                                        ? '23:59'
-                                        : minutesToTimeStr(occ.endMinutes)
-                                    );
-                                    setEditingTimeOccKey(occ.occurrenceKey);
-                                  }}
-                                  className="font-mono-tabular cursor-pointer rounded px-0.5 hover:bg-black/10"
-                                  title="Klicken: Uhrzeit ändern"
+                                  data-day-popover-trigger={isSplitLayout ? 'true' : undefined}
+                                  onClick={
+                                    !isSplitLayout
+                                      ? undefined
+                                      : (e) => {
+                                          if (suppressNextEventClickRef.current) return;
+                                          e.stopPropagation();
+                                          setEditingCatOccKey(null);
+                                          setEditingTitleOccKey(null);
+                                          setEditingStartVal(minutesToTimeStr(occ.startMinutes));
+                                          setEditingEndVal(
+                                            minutesToTimeStr(occ.endMinutes) === '24:00'
+                                              ? '23:59'
+                                              : minutesToTimeStr(occ.endMinutes)
+                                          );
+                                          setEditingTimeOccKey(occ.occurrenceKey);
+                                        }
+                                  }
+                                  className={`font-mono-tabular rounded px-0.5 ${
+                                    isSplitLayout ? 'cursor-pointer hover:bg-black/10' : ''
+                                  }`}
+                                  title={isSplitLayout ? 'Klicken: Uhrzeit ändern' : undefined}
                                 >
                                   {minutesToTimeStr(occ.startMinutes)}–
                                   {minutesToTimeStr(endMins)}
@@ -3006,19 +3030,27 @@ export const DayView: React.FC<DayViewProps> = ({
                               )}
                               <span>·</span>
                               <span
-                                data-day-popover-trigger="true"
-                                onClick={(e) => {
-                                  if (suppressNextEventClickRef.current) return;
-                                  e.stopPropagation();
-                                  setEditingTimeOccKey(null);
-                                  setEditingTitleOccKey(null);
-                                  setEditingCatOccKey(
-                                    isEditingCat ? null : occ.occurrenceKey
-                                  );
-                                  setShowInlineColorWheel(false);
-                                }}
-                                className="inline-flex cursor-pointer items-center gap-1 rounded px-0.5 hover:bg-black/10"
-                                title="Klicken: Kategorie / Farbe ändern"
+                                data-day-popover-trigger={isSplitLayout ? 'true' : undefined}
+                                onClick={
+                                  !isSplitLayout
+                                    ? undefined
+                                    : (e) => {
+                                        if (suppressNextEventClickRef.current) return;
+                                        e.stopPropagation();
+                                        setEditingTimeOccKey(null);
+                                        setEditingTitleOccKey(null);
+                                        setEditingCatOccKey(
+                                          isEditingCat ? null : occ.occurrenceKey
+                                        );
+                                        setShowInlineColorWheel(false);
+                                      }
+                                }
+                                className={`inline-flex items-center gap-1 rounded px-0.5 ${
+                                  isSplitLayout ? 'cursor-pointer hover:bg-black/10' : ''
+                                }`}
+                                title={
+                                  isSplitLayout ? 'Klicken: Kategorie / Farbe ändern' : undefined
+                                }
                               >
                                 <span
                                   className="h-2 w-2 rounded-full border border-white/40"
