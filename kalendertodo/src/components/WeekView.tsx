@@ -302,6 +302,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
   const todayStr = toLocalDateStr(nowTime);
   const nowMinutes = nowTime.getHours() * 60 + nowTime.getMinutes();
+  const weekRootRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const gridBodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -397,6 +398,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
     startClientY: number;
     durationMinutes: number;
     offsetMinutes: number;
+    timerId: number;
+    activated: boolean;
+  } | null>(null);
+  const pendingTouchResizeRef = useRef<{
+    occ: EventOccurrence;
+    startClientX: number;
+    startClientY: number;
     timerId: number;
     activated: boolean;
   } | null>(null);
@@ -615,6 +623,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
         window.clearTimeout(pendingTouchMoveRef.current.timerId);
         pendingTouchMoveRef.current = null;
       }
+      if (pendingTouchResizeRef.current) {
+        window.clearTimeout(pendingTouchResizeRef.current.timerId);
+        pendingTouchResizeRef.current = null;
+      }
 
       flushWeekDrafts();
       setPopout(null);
@@ -798,6 +810,18 @@ export const WeekView: React.FC<WeekViewProps> = ({
     };
 
     const handlePointerMove = (e: PointerEvent) => {
+      if (pendingTouchResizeRef.current && !pendingTouchResizeRef.current.activated) {
+        const dx = Math.abs(e.clientX - pendingTouchResizeRef.current.startClientX);
+        const dy = Math.abs(e.clientY - pendingTouchResizeRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          window.clearTimeout(pendingTouchResizeRef.current.timerId);
+          pendingTouchResizeRef.current = null;
+          resizeActiveRef.current = false;
+          setPointerActive(false);
+        }
+        return;
+      }
+
       if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
         const dx = Math.abs(e.clientX - pendingTouchMoveRef.current.startClientX);
         const dy = Math.abs(e.clientY - pendingTouchMoveRef.current.startClientY);
@@ -911,6 +935,17 @@ export const WeekView: React.FC<WeekViewProps> = ({
     const handleTouchMove = (e: TouchEvent) => {
       const touch = e.touches[0];
       if (!touch) return;
+      if (pendingTouchResizeRef.current && !pendingTouchResizeRef.current.activated) {
+        const dx = Math.abs(touch.clientX - pendingTouchResizeRef.current.startClientX);
+        const dy = Math.abs(touch.clientY - pendingTouchResizeRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          window.clearTimeout(pendingTouchResizeRef.current.timerId);
+          pendingTouchResizeRef.current = null;
+          resizeActiveRef.current = false;
+          setPointerActive(false);
+        }
+        return;
+      }
       if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
         const dx = Math.abs(touch.clientX - pendingTouchMoveRef.current.startClientX);
         const dy = Math.abs(touch.clientY - pendingTouchMoveRef.current.startClientY);
@@ -1002,6 +1037,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
         window.clearTimeout(pendingTouchMoveRef.current.timerId);
         pendingTouchMoveRef.current = null;
       }
+      if (pendingTouchResizeRef.current) {
+        window.clearTimeout(pendingTouchResizeRef.current.timerId);
+        pendingTouchResizeRef.current = null;
+      }
       createActiveRef.current = false;
       moveActiveRef.current = false;
       resizeActiveRef.current = false;
@@ -1011,6 +1050,14 @@ export const WeekView: React.FC<WeekViewProps> = ({
     };
 
     const handlePointerUp = () => {
+      if (pendingTouchResizeRef.current && !pendingTouchResizeRef.current.activated) {
+        window.clearTimeout(pendingTouchResizeRef.current.timerId);
+        pendingTouchResizeRef.current = null;
+        resizeActiveRef.current = false;
+        setPointerActive(false);
+        return;
+      }
+
       if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
         window.clearTimeout(pendingTouchMoveRef.current.timerId);
         pendingTouchMoveRef.current = null;
@@ -1070,6 +1117,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
         setPointerActive(false);
         return;
       }
+      if (pendingTouchResizeRef.current && !pendingTouchResizeRef.current.activated) {
+        window.clearTimeout(pendingTouchResizeRef.current.timerId);
+        pendingTouchResizeRef.current = null;
+        setPointerActive(false);
+        return;
+      }
       if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
         window.clearTimeout(pendingTouchMoveRef.current.timerId);
         pendingTouchMoveRef.current = null;
@@ -1101,6 +1154,154 @@ export const WeekView: React.FC<WeekViewProps> = ({
     };
   });
 
+  // In CSS-rotated mobile mode (fake landscape), map physical short-side (clientX) touch swipes to vertical scrollTop
+  useEffect(() => {
+    if (!isCssRotated) return;
+    const root = weekRootRef.current;
+    if (!root) return;
+
+    let momentumRaf: number | null = null;
+    let activePan: {
+      targetEl: HTMLElement;
+      startX: number;
+      startY: number;
+      lastX: number;
+      lastTime: number;
+      velocityX: number;
+      scrolling: boolean;
+    } | null = null;
+
+    const stopMomentum = () => {
+      if (momentumRaf !== null) {
+        cancelAnimationFrame(momentumRaf);
+        momentumRaf = null;
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      stopMomentum();
+      if (e.touches.length !== 1) {
+        activePan = null;
+        return;
+      }
+      if (
+        createActiveRef.current ||
+        moveActiveRef.current ||
+        resizeActiveRef.current ||
+        dragRef.current
+      ) {
+        activePan = null;
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest('[data-week-ruler="true"]')) {
+        activePan = null;
+        return;
+      }
+      const scrollEl = target.closest('[data-rotated-scroll="true"]') as HTMLElement | null;
+      if (!scrollEl) {
+        activePan = null;
+        return;
+      }
+      const t = e.touches[0];
+      activePan = {
+        targetEl: scrollEl,
+        startX: t.clientX,
+        startY: t.clientY,
+        lastX: t.clientX,
+        lastTime: performance.now(),
+        velocityX: 0,
+        scrolling: false,
+      };
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!activePan || e.touches.length !== 1) return;
+      if (
+        createActiveRef.current ||
+        moveActiveRef.current ||
+        resizeActiveRef.current ||
+        dragRef.current
+      ) {
+        activePan = null;
+        return;
+      }
+      const t = e.touches[0];
+      const totalDx = Math.abs(t.clientX - activePan.startX);
+      if (!activePan.scrolling) {
+        if (totalDx <= 6) return;
+        activePan.scrolling = true;
+        if (pendingCreateRef.current) {
+          window.clearTimeout(pendingCreateRef.current.timerId);
+          pendingCreateRef.current = null;
+        }
+        if (pendingTouchMoveRef.current) {
+          window.clearTimeout(pendingTouchMoveRef.current.timerId);
+          pendingTouchMoveRef.current = null;
+        }
+        if (pendingTouchResizeRef.current) {
+          window.clearTimeout(pendingTouchResizeRef.current.timerId);
+          pendingTouchResizeRef.current = null;
+        }
+        setPointerActive(false);
+        activePan.lastX = t.clientX;
+        activePan.lastTime = performance.now();
+        return;
+      }
+
+      if (e.cancelable) e.preventDefault();
+      const now = performance.now();
+      const dx = t.clientX - activePan.lastX;
+      const dt = Math.max(1, now - activePan.lastTime);
+      activePan.targetEl.scrollTop += dx;
+      const instVel = dx / dt;
+      activePan.velocityX = activePan.velocityX * 0.45 + instVel * 0.55;
+      activePan.lastX = t.clientX;
+      activePan.lastTime = now;
+    };
+
+    const onTouchEnd = () => {
+      if (!activePan) return;
+      const ended = activePan;
+      activePan = null;
+      if (!ended.scrolling) return;
+
+      triggerSuppressNextClick();
+      let vel = ended.velocityX;
+      if (Math.abs(vel) < 0.12) return;
+
+      const el = ended.targetEl;
+      let prevTime = performance.now();
+      const step = () => {
+        const now = performance.now();
+        const dt = Math.min(32, Math.max(1, now - prevTime));
+        prevTime = now;
+        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+        const nextTop = el.scrollTop + vel * dt;
+        el.scrollTop = Math.max(0, Math.min(maxScroll, nextTop));
+        vel *= Math.pow(0.94, dt / 16);
+        if (Math.abs(vel) < 0.025 || nextTop <= 0 || nextTop >= maxScroll) {
+          momentumRaf = null;
+          return;
+        }
+        momentumRaf = requestAnimationFrame(step);
+      };
+      momentumRaf = requestAnimationFrame(step);
+    };
+
+    root.addEventListener('touchstart', onTouchStart, {passive: true});
+    root.addEventListener('touchmove', onTouchMove, {passive: false});
+    root.addEventListener('touchend', onTouchEnd, {passive: true});
+    root.addEventListener('touchcancel', onTouchEnd, {passive: true});
+    return () => {
+      stopMomentum();
+      root.removeEventListener('touchstart', onTouchStart);
+      root.removeEventListener('touchmove', onTouchMove);
+      root.removeEventListener('touchend', onTouchEnd);
+      root.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [isCssRotated, triggerSuppressNextClick]);
+
   const hours = Array.from({length: 24}, (_, i) => i);
   const gridColsStyle = {
     gridTemplateColumns: `52px repeat(${displayedDates.length}, minmax(0, 1fr))`,
@@ -1108,6 +1309,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
   return (
     <div
+      ref={weekRootRef}
       className="flex h-full flex-col bg-white"
       style={
         isCssRotated
@@ -1423,7 +1625,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
                       Keine losen To-Dos für diesen Tag.
                     </p>
                   ) : (
-                    <ul className="max-h-56 space-y-1.5 overflow-y-auto">
+                    <ul
+                      data-rotated-scroll="true"
+                      className={`max-h-56 space-y-1.5 overflow-y-auto ${
+                        isCssRotated ? 'touch-none' : ''
+                      }`}
+                    >
                       {looseForDay.map((todo) => {
                         const done = isTodoCompletedOnDate(completions, todo.id, dateStr);
                         const pickerOpen = assignPickerTodoId === `loose::${todo.id}`;
@@ -1646,16 +1853,18 @@ export const WeekView: React.FC<WeekViewProps> = ({
         })}
       </div>
 
-      {/* Scrollable 24h Time Grid (touch-auto until drag activates so rotated mobile view scrolls cleanly) */}
+      {/* Scrollable 24h Time Grid (touch-none in CSS-rotated mode for custom visual-axis scrolling; touch-pan-y otherwise) */}
       <div
         ref={scrollContainerRef}
+        data-rotated-scroll="true"
         className={`relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${
+          isCssRotated ||
           drag?.mode === 'create' ||
           drag?.mode === 'move' ||
           drag?.mode === 'resize' ||
           drag?.mode === 'zoom'
             ? 'touch-none'
-            : 'touch-auto'
+            : 'touch-pan-y'
         }`}
       >
         <div
@@ -1665,7 +1874,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
               createActiveRef.current ||
               pendingCreateRef.current ||
               moveActiveRef.current ||
-              pendingTouchMoveRef.current
+              pendingTouchMoveRef.current ||
+              resizeActiveRef.current ||
+              pendingTouchResizeRef.current
             ) {
               e.preventDefault();
             }
@@ -1675,6 +1886,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         >
           {/* Left Time Ruler (Drag vertically to scale hour height) */}
           <div
+            data-week-ruler="true"
             onPointerDown={(e) => {
               if (e.button !== 0) return;
               e.stopPropagation();
@@ -2783,11 +2995,48 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           </div>
                         )}
 
-                        {/* Bottom Resize Handle */}
+                        {/* Bottom Resize Handle (touch requires long-press so scrolling never accidentally resizes) */}
                         <div
                           data-no-drag="true"
                           onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            if (dismissTapRef.current) return;
                             e.stopPropagation();
+                            if (e.pointerType === 'touch') {
+                              const startClientX = e.clientX;
+                              const startClientY = e.clientY;
+                              const timerId = window.setTimeout(() => {
+                                if (
+                                  pendingTouchResizeRef.current &&
+                                  !pendingTouchResizeRef.current.activated
+                                ) {
+                                  pendingTouchResizeRef.current.activated = true;
+                                  resizeActiveRef.current = true;
+                                  try {
+                                    navigator.vibrate?.(15);
+                                  } catch {
+                                    // ignore
+                                  }
+                                  const nextDrag: DragInteraction = {
+                                    mode: 'resize',
+                                    occ,
+                                    currentEndMinutes: occ.endMinutes,
+                                    hasResized: false,
+                                  };
+                                  dragRef.current = nextDrag;
+                                  setDrag(nextDrag);
+                                }
+                              }, 320);
+                              pendingTouchResizeRef.current = {
+                                occ,
+                                startClientX,
+                                startClientY,
+                                timerId,
+                                activated: false,
+                              };
+                              setPointerActive(true);
+                              return;
+                            }
                             const nextDrag: DragInteraction = {
                               mode: 'resize',
                               occ,
@@ -2796,12 +3045,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             };
                             dragRef.current = nextDrag;
                             setDrag(nextDrag);
-                            if (e.pointerType === 'touch') {
-                              resizeActiveRef.current = true;
-                            }
                           }}
-                          className="absolute bottom-0 left-0 right-0 h-2.5 touch-none cursor-ns-resize opacity-0 transition-opacity group-hover:opacity-100"
-                          title="Länge anpassen"
+                          className={`absolute bottom-0 left-0 right-0 h-2.5 cursor-ns-resize opacity-0 transition-opacity group-hover:opacity-100 ${
+                            drag?.mode === 'resize' && drag.occ.occurrenceKey === occ.occurrenceKey
+                              ? 'touch-none'
+                              : ''
+                          }`}
+                          title="Länge anpassen (am Handy gedrückt halten und ziehen)"
                         >
                           <div className="mx-auto mt-1 h-0.5 w-6 rounded-full bg-current opacity-60" />
                         </div>
@@ -3399,7 +3649,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 </div>
 
                                 {/* Scrollable Content: All Todos + All Attachments */}
-                                <div className="flex-1 space-y-3 overflow-y-auto p-3">
+                                <div
+                                  data-rotated-scroll="true"
+                                  className={`flex-1 space-y-3 overflow-y-auto p-3 ${
+                                    isCssRotated ? 'touch-none' : ''
+                                  }`}
+                                >
                                   <section>
                                     <div className="mb-1.5 flex items-center justify-between">
                                       <h4 className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">

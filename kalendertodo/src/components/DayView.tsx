@@ -438,6 +438,13 @@ export const DayView: React.FC<DayViewProps> = ({
     timerId: number;
     activated: boolean;
   } | null>(null);
+  const pendingTouchResizeRef = useRef<{
+    occ: EventOccurrence;
+    startClientX: number;
+    startClientY: number;
+    timerId: number;
+    activated: boolean;
+  } | null>(null);
   const createActiveRef = useRef(false);
   const moveActiveRef = useRef(false);
   const resizeActiveRef = useRef(false);
@@ -598,6 +605,10 @@ export const DayView: React.FC<DayViewProps> = ({
       if (pendingTouchMoveRef.current) {
         window.clearTimeout(pendingTouchMoveRef.current.timerId);
         pendingTouchMoveRef.current = null;
+      }
+      if (pendingTouchResizeRef.current) {
+        window.clearTimeout(pendingTouchResizeRef.current.timerId);
+        pendingTouchResizeRef.current = null;
       }
 
       flushInlineDrafts();
@@ -1166,6 +1177,17 @@ export const DayView: React.FC<DayViewProps> = ({
         return;
       }
 
+      if (pendingTouchResizeRef.current && !pendingTouchResizeRef.current.activated) {
+        const dx = Math.abs(e.clientX - pendingTouchResizeRef.current.startClientX);
+        const dy = Math.abs(e.clientY - pendingTouchResizeRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          window.clearTimeout(pendingTouchResizeRef.current.timerId);
+          pendingTouchResizeRef.current = null;
+          resizeActiveRef.current = false;
+        }
+        return;
+      }
+
       if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
         const dx = Math.abs(e.clientX - pendingTouchMoveRef.current.startClientX);
         const dy = Math.abs(e.clientY - pendingTouchMoveRef.current.startClientY);
@@ -1247,6 +1269,16 @@ export const DayView: React.FC<DayViewProps> = ({
     const onTouchMove = (e: TouchEvent) => {
       const touch = e.touches[0];
       if (!touch) return;
+      if (pendingTouchResizeRef.current && !pendingTouchResizeRef.current.activated) {
+        const dx = Math.abs(touch.clientX - pendingTouchResizeRef.current.startClientX);
+        const dy = Math.abs(touch.clientY - pendingTouchResizeRef.current.startClientY);
+        if (dx > 8 || dy > 8) {
+          window.clearTimeout(pendingTouchResizeRef.current.timerId);
+          pendingTouchResizeRef.current = null;
+          resizeActiveRef.current = false;
+        }
+        return;
+      }
       if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
         const dx = Math.abs(touch.clientX - pendingTouchMoveRef.current.startClientX);
         const dy = Math.abs(touch.clientY - pendingTouchMoveRef.current.startClientY);
@@ -1329,6 +1361,10 @@ export const DayView: React.FC<DayViewProps> = ({
         window.clearTimeout(pendingTouchMoveRef.current.timerId);
         pendingTouchMoveRef.current = null;
       }
+      if (pendingTouchResizeRef.current) {
+        window.clearTimeout(pendingTouchResizeRef.current.timerId);
+        pendingTouchResizeRef.current = null;
+      }
       createActiveRef.current = false;
       moveActiveRef.current = false;
       resizeActiveRef.current = false;
@@ -1344,6 +1380,13 @@ export const DayView: React.FC<DayViewProps> = ({
     const onUp = () => {
       if (rulerZoom) {
         setRulerZoom(null);
+        return;
+      }
+
+      if (pendingTouchResizeRef.current && !pendingTouchResizeRef.current.activated) {
+        window.clearTimeout(pendingTouchResizeRef.current.timerId);
+        pendingTouchResizeRef.current = null;
+        resizeActiveRef.current = false;
         return;
       }
 
@@ -1380,6 +1423,11 @@ export const DayView: React.FC<DayViewProps> = ({
       if (pendingCreateRef.current && !pendingCreateRef.current.activated) {
         window.clearTimeout(pendingCreateRef.current.timerId);
         pendingCreateRef.current = null;
+        return;
+      }
+      if (pendingTouchResizeRef.current && !pendingTouchResizeRef.current.activated) {
+        window.clearTimeout(pendingTouchResizeRef.current.timerId);
+        pendingTouchResizeRef.current = null;
         return;
       }
       if (pendingTouchMoveRef.current && !pendingTouchMoveRef.current.activated) {
@@ -1963,7 +2011,9 @@ export const DayView: React.FC<DayViewProps> = ({
                 createActiveRef.current ||
                 pendingCreateRef.current ||
                 moveActiveRef.current ||
-                pendingTouchMoveRef.current
+                pendingTouchMoveRef.current ||
+                resizeActiveRef.current ||
+                pendingTouchResizeRef.current
               ) {
                 e.preventDefault();
               }
@@ -3196,20 +3246,52 @@ export const DayView: React.FC<DayViewProps> = ({
                         </div>
                       )}
 
-                      {/* Bottom Resize Handle */}
+                      {/* Bottom Resize Handle (touch requires long-press so scrolling never accidentally resizes) */}
                       <div
                         data-no-drag="true"
                         onPointerDown={(e) => {
+                          if (e.button !== 0) return;
+                          if (dismissTapRef.current) return;
                           e.stopPropagation();
+                          if (e.pointerType === 'touch') {
+                            const startClientX = e.clientX;
+                            const startClientY = e.clientY;
+                            const timerId = window.setTimeout(() => {
+                              if (
+                                pendingTouchResizeRef.current &&
+                                !pendingTouchResizeRef.current.activated
+                              ) {
+                                pendingTouchResizeRef.current.activated = true;
+                                resizeActiveRef.current = true;
+                                try {
+                                  navigator.vibrate?.(15);
+                                } catch {
+                                  // ignore
+                                }
+                                const nextResize = {occ, endMinutes: occ.endMinutes};
+                                resizeDragRef.current = nextResize;
+                                setResizeDrag(nextResize);
+                              }
+                            }, 320);
+                            pendingTouchResizeRef.current = {
+                              occ,
+                              startClientX,
+                              startClientY,
+                              timerId,
+                              activated: false,
+                            };
+                            return;
+                          }
                           const nextResize = {occ, endMinutes: occ.endMinutes};
                           resizeDragRef.current = nextResize;
                           setResizeDrag(nextResize);
-                          if (e.pointerType === 'touch') {
-                            resizeActiveRef.current = true;
-                          }
                         }}
-                        className="absolute bottom-0 left-0 right-0 h-2.5 touch-none cursor-ns-resize opacity-0 transition-opacity group-hover:opacity-100"
-                        title="Dauer ziehen"
+                        className={`absolute bottom-0 left-0 right-0 h-2.5 cursor-ns-resize opacity-0 transition-opacity group-hover:opacity-100 ${
+                          resizeDrag?.occ.occurrenceKey === occ.occurrenceKey
+                            ? 'touch-none'
+                            : ''
+                        }`}
+                        title="Länge anpassen (am Handy gedrückt halten und ziehen)"
                       >
                         <div className="mx-auto mt-1 h-0.5 w-8 rounded-full bg-current opacity-60" />
                       </div>
