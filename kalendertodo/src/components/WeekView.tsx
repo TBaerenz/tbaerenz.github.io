@@ -263,6 +263,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
   const isNarrowPortrait = viewport.width < 640 && viewport.height > viewport.width;
   const isCssRotated = isNarrowPortrait && !manualPortraitOverride;
+  const isCoarsePointer =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  const isMobile =
+    isNarrowPortrait ||
+    Math.min(viewport.width, viewport.height) < 640 ||
+    viewport.width < 768 ||
+    (isCoarsePointer && Math.min(viewport.width, viewport.height) < 768);
 
   useEffect(() => {
     try {
@@ -325,6 +334,20 @@ export const WeekView: React.FC<WeekViewProps> = ({
   const [editingEndVal, setEditingEndVal] = useState('');
   const [editingCatOccKey, setEditingCatOccKey] = useState<string | null>(null);
   const [showInlineColorWheel, setShowInlineColorWheel] = useState(false);
+
+  // Popout inline editing (Title / Time / Category & Color inside To-Do window)
+  const [popoutEditField, setPopoutEditField] = useState<'title' | 'time' | 'cat' | null>(
+    null
+  );
+  const [popoutTitleVal, setPopoutTitleVal] = useState('');
+  const [popoutStartVal, setPopoutStartVal] = useState('');
+  const [popoutEndVal, setPopoutEndVal] = useState('');
+  const [popoutColorWheel, setPopoutColorWheel] = useState(false);
+
+  useEffect(() => {
+    setPopoutEditField(null);
+    setPopoutColorWheel(false);
+  }, [popout?.occurrenceKey]);
 
   // Double-click To-Do rename state (loose & popout)
   const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
@@ -463,7 +486,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
     if (initialScrollDoneRef.current) return;
     const el = scrollContainerRef.current;
     if (el) {
-      el.scrollTop = 7 * hourHeight - 16;
+      el.scrollTop = 6 * hourHeight - 16;
       initialScrollDoneRef.current = true;
     }
   }, [hourHeight]);
@@ -2248,7 +2271,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         zIndex: hasAnyPopoverForThis || isEventDrop ? 45 : 10 + occ.layoutZOffset,
                       }}
                     >
-                      {/* Main Event Card — Inline Title/Time/Category + Drag-to-move + Paperclip/Repeat/Delete/+Sub */}
+                      {/* Main Event Card — Inline Title/Time/Category (desktop) or To-Do popout (mobile) + Drag-to-move */}
                       <div
                         className={`relative flex w-full cursor-grab flex-col overflow-hidden rounded-lg border shadow-xs transition-shadow hover:shadow-md active:cursor-grabbing ${
                           isInlineEditing ? 'min-h-full shadow-xl ring-2 ring-slate-900/20' : 'h-full'
@@ -2262,6 +2285,34 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           backgroundColor: cardSurfaceBg,
                           borderColor: cardSurfaceBorder,
                           color: cardSurfaceText,
+                        }}
+                        onClick={(e) => {
+                          if (!isMobile) return;
+                          if (suppressNextClickRef.current) return;
+                          if (
+                            (e.target as HTMLElement).closest(
+                              'button, input, form, [data-week-popover="true"], [data-no-drag="true"]'
+                            )
+                          ) {
+                            return;
+                          }
+                          e.stopPropagation();
+                          setQuickAdd(null);
+                          setSubQuickAdd(null);
+                          setOpenLooseDay(null);
+                          setAssignPickerTodoId(null);
+                          setEditingTitleOccKey(null);
+                          setEditingTimeOccKey(null);
+                          setEditingCatOccKey(null);
+                          if (popout?.occurrenceKey === occ.occurrenceKey) {
+                            setPopout(null);
+                            setPopoutShowDone(false);
+                          } else {
+                            setPopoutShowDone(false);
+                            setPopout({
+                              occurrenceKey: occ.occurrenceKey,
+                            });
+                          }
                         }}
                         onPointerDown={(e) => {
                           if (e.button !== 0) return;
@@ -2346,28 +2397,34 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           >
                             {isCompact && (
                               <span
-                                data-week-popover-trigger="true"
-                                data-popover-owner={`occ:${occ.occurrenceKey}`}
-                                onClick={(e) => {
-                                  if (suppressNextClickRef.current) return;
-                                  e.stopPropagation();
-                                  setPopout(null);
-                                  setQuickAdd(null);
-                                  setSubQuickAdd(null);
-                                  setOpenLooseDay(null);
-                                  setAssignPickerTodoId(null);
-                                  setEditingTimeOccKey(null);
-                                  setEditingCatOccKey(
-                                    isEditingCat ? null : occ.occurrenceKey
-                                  );
-                                  setShowInlineColorWheel(false);
-                                }}
-                                className="h-2.5 w-2.5 shrink-0 cursor-pointer self-center rounded-full border border-white/50"
+                                data-week-popover-trigger={isMobile ? undefined : 'true'}
+                                data-popover-owner={isMobile ? undefined : `occ:${occ.occurrenceKey}`}
+                                onClick={
+                                  isMobile
+                                    ? undefined
+                                    : (e) => {
+                                        if (suppressNextClickRef.current) return;
+                                        e.stopPropagation();
+                                        setPopout(null);
+                                        setQuickAdd(null);
+                                        setSubQuickAdd(null);
+                                        setOpenLooseDay(null);
+                                        setAssignPickerTodoId(null);
+                                        setEditingTimeOccKey(null);
+                                        setEditingCatOccKey(
+                                          isEditingCat ? null : occ.occurrenceKey
+                                        );
+                                        setShowInlineColorWheel(false);
+                                      }
+                                }
+                                className={`h-2.5 w-2.5 shrink-0 self-center rounded-full border border-white/50 ${
+                                  isMobile ? '' : 'cursor-pointer'
+                                }`}
                                 style={{backgroundColor: occ.colorHex}}
-                                title="Klicken: Kategorie / Farbe ändern"
+                                title={isMobile ? undefined : 'Klicken: Kategorie / Farbe ändern'}
                               />
                             )}
-                            {isEditingTitle ? (
+                            {isEditingTitle && !isMobile ? (
                               <input
                                 type="text"
                                 data-no-drag="true"
@@ -2389,24 +2446,28 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               />
                             ) : (
                               <span
-                                onClick={(e) => {
-                                  if (suppressNextClickRef.current) return;
-                                  e.stopPropagation();
-                                  setPopout(null);
-                                  setQuickAdd(null);
-                                  setSubQuickAdd(null);
-                                  setOpenLooseDay(null);
-                                  setAssignPickerTodoId(null);
-                                  setEditingTimeOccKey(null);
-                                  setEditingCatOccKey(null);
-                                  setEditingTitleVal(occ.title);
-                                  setEditingTitleOccKey(occ.occurrenceKey);
-                                }}
-                                className={`cursor-text text-[11px] font-semibold leading-tight sm:text-xs ${
+                                onClick={
+                                  isMobile
+                                    ? undefined
+                                    : (e) => {
+                                        if (suppressNextClickRef.current) return;
+                                        e.stopPropagation();
+                                        setPopout(null);
+                                        setQuickAdd(null);
+                                        setSubQuickAdd(null);
+                                        setOpenLooseDay(null);
+                                        setAssignPickerTodoId(null);
+                                        setEditingTimeOccKey(null);
+                                        setEditingCatOccKey(null);
+                                        setEditingTitleVal(occ.title);
+                                        setEditingTitleOccKey(occ.occurrenceKey);
+                                      }
+                                }
+                                className={`${isMobile ? '' : 'cursor-text '}text-[11px] font-semibold leading-tight sm:text-xs ${
                                   occ.isCancelled ? 'line-through' : ''
                                 } ${!isCompact && heightPx >= 46 ? 'line-clamp-2' : 'truncate'}`}
                                 style={{flex: '0 1 auto', minWidth: 0}}
-                                title="Klicken: Titel bearbeiten"
+                                title={isMobile ? undefined : 'Klicken: Titel bearbeiten'}
                               >
                                 {occ.title}
                               </span>
@@ -2469,32 +2530,38 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   </span>
                                 ) : (
                                   <span
-                                    data-week-popover-trigger="true"
-                                    data-popover-owner={`occ:${occ.occurrenceKey}`}
-                                    onClick={(e) => {
-                                      if (suppressNextClickRef.current) return;
-                                      e.stopPropagation();
-                                      setPopout(null);
-                                      setQuickAdd(null);
-                                      setSubQuickAdd(null);
-                                      setOpenLooseDay(null);
-                                      setAssignPickerTodoId(null);
-                                      setEditingCatOccKey(null);
-                                      setEditingStartVal(minutesToTimeStr(occ.startMinutes));
-                                      setEditingEndVal(
-                                        minutesToTimeStr(occ.endMinutes) === '24:00'
-                                          ? '23:59'
-                                          : minutesToTimeStr(occ.endMinutes)
-                                      );
-                                      setEditingTimeOccKey(occ.occurrenceKey);
-                                    }}
-                                    className="font-mono-tabular cursor-pointer truncate rounded px-0.5 text-[9px] leading-none hover:bg-black/10 sm:text-[10px]"
+                                    data-week-popover-trigger={isMobile ? undefined : 'true'}
+                                    data-popover-owner={isMobile ? undefined : `occ:${occ.occurrenceKey}`}
+                                    onClick={
+                                      isMobile
+                                        ? undefined
+                                        : (e) => {
+                                            if (suppressNextClickRef.current) return;
+                                            e.stopPropagation();
+                                            setPopout(null);
+                                            setQuickAdd(null);
+                                            setSubQuickAdd(null);
+                                            setOpenLooseDay(null);
+                                            setAssignPickerTodoId(null);
+                                            setEditingCatOccKey(null);
+                                            setEditingStartVal(minutesToTimeStr(occ.startMinutes));
+                                            setEditingEndVal(
+                                              minutesToTimeStr(occ.endMinutes) === '24:00'
+                                                ? '23:59'
+                                                : minutesToTimeStr(occ.endMinutes)
+                                            );
+                                            setEditingTimeOccKey(occ.occurrenceKey);
+                                          }
+                                    }
+                                    className={`font-mono-tabular truncate rounded px-0.5 text-[9px] leading-none sm:text-[10px] ${
+                                      isMobile ? '' : 'cursor-pointer hover:bg-black/10'
+                                    }`}
                                     style={{
                                       color: cardMutedText,
                                       flex: '0 1000 auto',
                                       minWidth: 0,
                                     }}
-                                    title="Klicken: Uhrzeit ändern"
+                                    title={isMobile ? undefined : 'Klicken: Uhrzeit ändern'}
                                   >
                                     {minutesToTimeStr(occ.startMinutes)}–
                                     {minutesToTimeStr(effectiveEndMinutes)}
@@ -2658,51 +2725,63 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 </span>
                               ) : (
                                 <span
-                                  data-week-popover-trigger="true"
-                                  data-popover-owner={`occ:${occ.occurrenceKey}`}
-                                  onClick={(e) => {
-                                    if (suppressNextClickRef.current) return;
-                                    e.stopPropagation();
-                                    setPopout(null);
-                                    setQuickAdd(null);
-                                    setSubQuickAdd(null);
-                                    setOpenLooseDay(null);
-                                    setAssignPickerTodoId(null);
-                                    setEditingCatOccKey(null);
-                                    setEditingStartVal(minutesToTimeStr(occ.startMinutes));
-                                    setEditingEndVal(
-                                      minutesToTimeStr(occ.endMinutes) === '24:00'
-                                        ? '23:59'
-                                        : minutesToTimeStr(occ.endMinutes)
-                                    );
-                                    setEditingTimeOccKey(occ.occurrenceKey);
-                                  }}
-                                  className="font-mono-tabular cursor-pointer rounded hover:bg-black/10"
-                                  title="Klicken: Uhrzeit ändern"
+                                  data-week-popover-trigger={isMobile ? undefined : 'true'}
+                                  data-popover-owner={isMobile ? undefined : `occ:${occ.occurrenceKey}`}
+                                  onClick={
+                                    isMobile
+                                      ? undefined
+                                      : (e) => {
+                                          if (suppressNextClickRef.current) return;
+                                          e.stopPropagation();
+                                          setPopout(null);
+                                          setQuickAdd(null);
+                                          setSubQuickAdd(null);
+                                          setOpenLooseDay(null);
+                                          setAssignPickerTodoId(null);
+                                          setEditingCatOccKey(null);
+                                          setEditingStartVal(minutesToTimeStr(occ.startMinutes));
+                                          setEditingEndVal(
+                                            minutesToTimeStr(occ.endMinutes) === '24:00'
+                                              ? '23:59'
+                                              : minutesToTimeStr(occ.endMinutes)
+                                          );
+                                          setEditingTimeOccKey(occ.occurrenceKey);
+                                        }
+                                  }
+                                  className={`font-mono-tabular rounded ${
+                                    isMobile ? '' : 'cursor-pointer hover:bg-black/10'
+                                  }`}
+                                  title={isMobile ? undefined : 'Klicken: Uhrzeit ändern'}
                                 >
                                   {minutesToTimeStr(occ.startMinutes)}–
                                   {minutesToTimeStr(effectiveEndMinutes)}
                                 </span>
                               )}
                               <span
-                                data-week-popover-trigger="true"
-                                data-popover-owner={`occ:${occ.occurrenceKey}`}
-                                onClick={(e) => {
-                                  if (suppressNextClickRef.current) return;
-                                  e.stopPropagation();
-                                  setPopout(null);
-                                  setQuickAdd(null);
-                                  setSubQuickAdd(null);
-                                  setOpenLooseDay(null);
-                                  setAssignPickerTodoId(null);
-                                  setEditingTimeOccKey(null);
-                                  setEditingCatOccKey(
-                                    isEditingCat ? null : occ.occurrenceKey
-                                  );
-                                  setShowInlineColorWheel(false);
-                                }}
-                                className="inline-flex cursor-pointer items-center gap-0.5 rounded px-0.5 hover:bg-black/10"
-                                title="Klicken: Kategorie / Farbe ändern"
+                                data-week-popover-trigger={isMobile ? undefined : 'true'}
+                                data-popover-owner={isMobile ? undefined : `occ:${occ.occurrenceKey}`}
+                                onClick={
+                                  isMobile
+                                    ? undefined
+                                    : (e) => {
+                                        if (suppressNextClickRef.current) return;
+                                        e.stopPropagation();
+                                        setPopout(null);
+                                        setQuickAdd(null);
+                                        setSubQuickAdd(null);
+                                        setOpenLooseDay(null);
+                                        setAssignPickerTodoId(null);
+                                        setEditingTimeOccKey(null);
+                                        setEditingCatOccKey(
+                                          isEditingCat ? null : occ.occurrenceKey
+                                        );
+                                        setShowInlineColorWheel(false);
+                                      }
+                                }
+                                className={`inline-flex items-center gap-0.5 rounded px-0.5 ${
+                                  isMobile ? '' : 'cursor-pointer hover:bg-black/10'
+                                }`}
+                                title={isMobile ? undefined : 'Klicken: Kategorie / Farbe ändern'}
                               >
                                 <span
                                   className="h-1.5 w-1.5 shrink-0 rounded-full border border-white/40"
@@ -3377,7 +3456,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         </div>
                       )}
 
-                      {/* Side Modal next to event (right or left depending on space) showing ALL To-Dos & Attachments */}
+                      {/* Side Modal next to event (or bottom sheet in portrait mobile) showing To-Dos, Attachments & Title/Time/Category editing */}
                       {activePopoutForThis && (
                         <div
                           data-no-drag="true"
@@ -3385,9 +3464,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => e.stopPropagation()}
                           style={popoutDrag.dragStyle}
-                          className={`absolute z-50 flex max-h-[420px] w-72 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl sm:w-80 ${
-                            popoutBottomAlign ? 'bottom-0' : 'top-0'
-                          } ${popoutLeftSide ? 'right-full mr-2' : 'left-full ml-3.5'}`}
+                          className={
+                            isNarrowPortrait && !isCssRotated
+                              ? 'fixed inset-x-3 bottom-3 z-50 flex max-h-[72vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl'
+                              : `absolute z-50 flex max-h-[min(420px,calc(100vw-48px))] w-72 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl sm:w-80 ${
+                                  popoutBottomAlign ? 'bottom-0' : 'top-0'
+                                } ${popoutLeftSide ? 'right-full mr-2' : 'left-full ml-3.5'}`
+                          }
                         >
                           {(() => {
                             const sortedTodos = [...occ.todos].sort(compareTodosByPriority);
@@ -3614,38 +3697,267 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
                             return (
                               <>
-                                {/* Header */}
+                                {/* Header (with inline Title, Time & Category/Color editing) */}
                                 <div
                                   onPointerDown={popoutDrag.onDragHandlePointerDown}
-                                  className="flex cursor-grab touch-none items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5 select-none active:cursor-grabbing"
+                                  className={`border-b border-slate-200 px-3 py-2.5 select-none ${
+                                    popoutDrag.isDragDisabled
+                                      ? ''
+                                      : 'cursor-grab touch-none active:cursor-grabbing'
+                                  }`}
                                 >
-                                  <div className="flex min-w-0 items-center gap-2">
-                                    <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                                    <span
-                                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                      style={{backgroundColor: occ.colorHex}}
-                                    />
-                                    <div className="min-w-0">
-                                      <h3 className="truncate text-xs font-semibold text-slate-900">
-                                        {occ.title}
-                                      </h3>
-                                      <p className="font-mono-tabular text-[10px] text-slate-500">
-                                        {minutesToTimeStr(occ.startMinutes)}–
-                                        {minutesToTimeStr(occ.endMinutes)}
-                                      </p>
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                                      {!popoutDrag.isDragDisabled && (
+                                        <GripHorizontal className="mt-1 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                      )}
+                                      <div className="min-w-0 flex-1">
+                                        {popoutEditField === 'title' ? (
+                                          <input
+                                            type="text"
+                                            autoFocus
+                                            value={popoutTitleVal}
+                                            onChange={(e) => setPopoutTitleVal(e.target.value)}
+                                            onBlur={async () => {
+                                              const clean = popoutTitleVal.trim();
+                                              setPopoutEditField(null);
+                                              if (clean && clean !== occ.title) {
+                                                await onUpdateEventDetails(occ, {title: clean});
+                                              }
+                                            }}
+                                            onKeyDown={async (e) => {
+                                              if (e.key === 'Enter') {
+                                                e.preventDefault();
+                                                const clean = popoutTitleVal.trim();
+                                                setPopoutEditField(null);
+                                                if (clean && clean !== occ.title) {
+                                                  await onUpdateEventDetails(occ, {title: clean});
+                                                }
+                                              } else if (e.key === 'Escape') {
+                                                setPopoutEditField(null);
+                                              }
+                                            }}
+                                            className="w-full rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-xs font-semibold text-slate-900 outline-none focus:border-blue-500"
+                                          />
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setPopoutTitleVal(occ.title);
+                                              setPopoutEditField('title');
+                                              setPopoutColorWheel(false);
+                                            }}
+                                            className="-mx-1 block max-w-full truncate rounded px-1 py-0.5 text-left text-xs font-semibold text-slate-900 hover:bg-slate-100"
+                                            title="Klicken: Titel bearbeiten"
+                                          >
+                                            {occ.title}
+                                          </button>
+                                        )}
+
+                                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                                          {popoutEditField === 'time' ? (
+                                            <div className="flex items-center gap-1">
+                                              <ClockTimePicker
+                                                compact
+                                                hideIcon
+                                                value={popoutStartVal}
+                                                onChange={(nextStart) => {
+                                                  setPopoutStartVal(nextStart);
+                                                  if (
+                                                    nextStart &&
+                                                    popoutEndVal &&
+                                                    popoutEndVal > nextStart
+                                                  ) {
+                                                    onMoveOrResize(
+                                                      occ.event,
+                                                      occ.originalDate,
+                                                      dateAndTimeToIso(
+                                                        occ.displayDate,
+                                                        nextStart
+                                                      ),
+                                                      dateAndTimeToIso(
+                                                        occ.displayDate,
+                                                        popoutEndVal
+                                                      )
+                                                    );
+                                                  }
+                                                }}
+                                                ariaLabel="Startzeit"
+                                                className="!border-slate-300 !px-1.5 !py-0.5 !text-[10px]"
+                                              />
+                                              <span>–</span>
+                                              <ClockTimePicker
+                                                compact
+                                                hideIcon
+                                                value={popoutEndVal}
+                                                onChange={(nextEnd) => {
+                                                  setPopoutEndVal(nextEnd);
+                                                  if (
+                                                    popoutStartVal &&
+                                                    nextEnd &&
+                                                    nextEnd > popoutStartVal
+                                                  ) {
+                                                    onMoveOrResize(
+                                                      occ.event,
+                                                      occ.originalDate,
+                                                      dateAndTimeToIso(
+                                                        occ.displayDate,
+                                                        popoutStartVal
+                                                      ),
+                                                      dateAndTimeToIso(
+                                                        occ.displayDate,
+                                                        nextEnd
+                                                      )
+                                                    );
+                                                  }
+                                                }}
+                                                ariaLabel="Endzeit"
+                                                className="!border-slate-300 !px-1.5 !py-0.5 !text-[10px]"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() => setPopoutEditField(null)}
+                                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                                aria-label="Fertig"
+                                              >
+                                                <Check className="h-3 w-3" />
+                                              </button>
+                                            </div>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setPopoutStartVal(
+                                                  minutesToTimeStr(occ.startMinutes)
+                                                );
+                                                setPopoutEndVal(
+                                                  minutesToTimeStr(occ.endMinutes) === '24:00'
+                                                    ? '23:59'
+                                                    : minutesToTimeStr(occ.endMinutes)
+                                                );
+                                                setPopoutEditField('time');
+                                                setPopoutColorWheel(false);
+                                              }}
+                                              className="font-mono-tabular -ml-1 rounded px-1 py-0.5 hover:bg-slate-100"
+                                              title="Klicken: Uhrzeit ändern"
+                                            >
+                                              {minutesToTimeStr(occ.startMinutes)}–
+                                              {minutesToTimeStr(occ.endMinutes)}
+                                            </button>
+                                          )}
+
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setPopoutEditField(
+                                                popoutEditField === 'cat' ? null : 'cat'
+                                              );
+                                              setPopoutColorWheel(false);
+                                            }}
+                                            className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-slate-100"
+                                            title="Klicken: Kategorie / Farbe ändern"
+                                          >
+                                            <span
+                                              className="h-2 w-2 shrink-0 rounded-full"
+                                              style={{backgroundColor: occ.colorHex}}
+                                            />
+                                            <span className="max-w-[110px] truncate">
+                                              {occ.categoryName || 'Kategorie'}
+                                            </span>
+                                          </button>
+                                        </div>
+                                      </div>
                                     </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPopout(null);
+                                        setAssignPickerTodoId(null);
+                                      }}
+                                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                      aria-label="Schließen"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPopout(null);
-                                      setAssignPickerTodoId(null);
-                                    }}
-                                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                                    aria-label="Schließen"
-                                  >
-                                    <X className="h-3.5 w-3.5" />
-                                  </button>
+
+                                  {popoutEditField === 'cat' && (
+                                    <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2">
+                                      <div className="mb-1.5 flex items-center justify-between">
+                                        <span className="text-[11px] font-semibold text-slate-600">
+                                          Kategorie &amp; Farbe
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setPopoutColorWheel((v) => !v)}
+                                          className="rounded p-1 text-slate-500 hover:bg-slate-200/70"
+                                          title="Farbenrad"
+                                        >
+                                          <Palette className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                      <div className="flex flex-wrap gap-1">
+                                        {categories.map((cat) => {
+                                          const active =
+                                            occ.event.category_id === cat.id &&
+                                            !occ.event.custom_color;
+                                          return (
+                                            <button
+                                              key={cat.id}
+                                              type="button"
+                                              onClick={async () => {
+                                                await onUpdateEventDetails(occ, {
+                                                  category_id: cat.id,
+                                                  custom_color: null,
+                                                });
+                                                setPopoutEditField(null);
+                                                setPopoutColorWheel(false);
+                                              }}
+                                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium ${
+                                                active
+                                                  ? 'border-slate-900 bg-slate-900 text-white'
+                                                  : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                                              }`}
+                                            >
+                                              <span
+                                                className="h-2 w-2 rounded-full"
+                                                style={{backgroundColor: cat.color}}
+                                              />
+                                              <span>{cat.name}</span>
+                                            </button>
+                                          );
+                                        })}
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            await onUpdateEventDetails(occ, {
+                                              category_id: null,
+                                              custom_color: null,
+                                            });
+                                            setPopoutEditField(null);
+                                            setPopoutColorWheel(false);
+                                          }}
+                                          className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                                        >
+                                          Keine
+                                        </button>
+                                      </div>
+                                      {popoutColorWheel && (
+                                        <div className="mt-2 flex justify-center border-t border-slate-200 pt-2">
+                                          <ColorWheel
+                                            value={occ.event.custom_color || occ.colorHex}
+                                            onChange={(hex) =>
+                                              void onUpdateEventDetails(occ, {
+                                                category_id: null,
+                                                custom_color: hex,
+                                              })
+                                            }
+                                            size={120}
+                                          />
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
 
                                 {/* Scrollable Content: All Todos + All Attachments */}

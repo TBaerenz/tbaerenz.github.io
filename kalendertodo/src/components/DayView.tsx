@@ -999,7 +999,7 @@ export const DayView: React.FC<DayViewProps> = ({
     }
 
     if (initialScrollDayRef.current !== selectedDate) {
-      el.scrollTop = 7 * hourHeight - 16;
+      el.scrollTop = 6 * hourHeight - 16;
       initialScrollDayRef.current = selectedDate;
       manualRightScrollUntilRef.current = 0;
       syncRightColumnToTimeline();
