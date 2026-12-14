@@ -2304,8 +2304,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                     }
                   };
 
-                  const isInlineEditing = isEditingTime || isEditingCat;
-                  const inlineCardWidth = `max(calc(${occ.layoutWidthPct}% - 12px), 196px)`;
+                  const popoverAlignRight = centerRatio > 0.78;
                   const tabPacking = computeTabPacking(
                     heightPx,
                     tabItems.length + 1,
@@ -2368,25 +2367,19 @@ export const WeekView: React.FC<WeekViewProps> = ({
                       }`}
                       style={{
                         top: topPx,
-                        height: isInlineEditing ? 'auto' : heightPx,
+                        height: heightPx,
                         minHeight: heightPx,
-                        left:
-                          isInlineEditing && popoutLeftSide
-                            ? 'auto'
-                            : `calc(${occ.layoutLeftPct}% + 2px)`,
-                        right: isInlineEditing && popoutLeftSide ? '10px' : undefined,
-                        width: isInlineEditing
-                          ? inlineCardWidth
-                          : `calc(${occ.layoutWidthPct}% - 12px)`,
+                        left: `calc(${occ.layoutLeftPct}% + 2px)`,
+                        width: `calc(${occ.layoutWidthPct}% - 12px)`,
                         zIndex: hasAnyPopoverForThis || isEventDrop ? 45 : 10 + occ.layoutZOffset,
                       }}
                     >
                       {/* Main Event Card — Inline Title/Time/Category (desktop) or To-Do popout (mobile) + Drag-to-move */}
                       <div
-                        className={`relative flex w-full cursor-grab flex-col overflow-hidden rounded-lg border shadow-xs transition-shadow hover:shadow-md active:cursor-grabbing ${
-                          isInlineEditing ? 'min-h-full shadow-xl ring-2 ring-slate-900/20' : 'h-full'
-                        } ${isEventDrop ? 'ring-2 ring-blue-500 ring-offset-1 shadow-xl' : ''} ${
-                          isCompact && !isInlineEditing
+                        className={`relative flex h-full w-full cursor-grab flex-col overflow-hidden rounded-lg border shadow-xs transition-shadow hover:shadow-md active:cursor-grabbing ${
+                          isEventDrop ? 'ring-2 ring-blue-500 ring-offset-1 shadow-xl' : ''
+                        } ${
+                          isCompact
                             ? 'justify-center px-1.5 py-0 sm:px-2'
                             : 'px-1.5 py-1 sm:px-2 sm:py-1'
                         }`}
@@ -2485,11 +2478,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                       >
                         {/* Row 1: Category dot (compact) + inline editable Title + meta + direct buttons */}
                         <div className="flex w-full items-center justify-between gap-1">
-                          <div
-                            className={`flex min-w-0 flex-1 items-baseline gap-1 ${
-                              isCompact && isEditingTime ? 'flex-wrap' : 'overflow-hidden'
-                            }`}
-                          >
+                          <div className="flex min-w-0 flex-1 items-baseline gap-1 overflow-hidden">
                             {isCompact && (
                               <span
                                 data-week-popover-trigger={isMobile ? undefined : 'true'}
@@ -2603,115 +2592,60 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
                             {isCompact && !isEditingTitle && (
                               <>
-                                {isEditingTime ? (
-                                  <span
-                                    data-no-drag="true"
-                                    data-week-popover="true"
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="inline-flex items-center gap-0.5 rounded bg-white/95 px-1 py-0.5 text-[10px] text-slate-900 shadow-xs"
-                                  >
-                                    <ClockTimePicker
-                                      compact
-                                      hideIcon
-                                      value={editingStartVal}
-                                      onChange={(nextStart) => {
-                                        setEditingStartVal(nextStart);
-                                        if (nextStart && editingEndVal && editingEndVal > nextStart) {
-                                          onMoveOrResize(
-                                            occ.event,
-                                            occ.originalDate,
-                                            dateAndTimeToIso(occ.displayDate, nextStart),
-                                            dateAndTimeToIso(occ.displayDate, editingEndVal)
-                                          );
+                                <span
+                                  data-week-popover-trigger={isMobile ? undefined : 'true'}
+                                  data-popover-owner={isMobile ? undefined : `occ:${occ.occurrenceKey}`}
+                                  onClick={
+                                    isMobile
+                                      ? undefined
+                                      : (e) => {
+                                          if (suppressNextClickRef.current) return;
+                                          e.stopPropagation();
+                                          scheduleSingleClickPopout(occ.occurrenceKey);
                                         }
-                                      }}
-                                      ariaLabel="Startzeit"
-                                      className="!border-slate-300 !px-1 !py-0 !text-[10px]"
-                                    />
-                                    <span className="text-slate-400">–</span>
-                                    <ClockTimePicker
-                                      compact
-                                      hideIcon
-                                      value={editingEndVal}
-                                      onChange={(nextEnd) => {
-                                        setEditingEndVal(nextEnd);
-                                        if (editingStartVal && nextEnd && nextEnd > editingStartVal) {
-                                          onMoveOrResize(
-                                            occ.event,
-                                            occ.originalDate,
-                                            dateAndTimeToIso(occ.displayDate, editingStartVal),
-                                            dateAndTimeToIso(occ.displayDate, nextEnd)
+                                  }
+                                  onDoubleClick={
+                                    isMobile
+                                      ? undefined
+                                      : (e) => {
+                                          if (suppressNextClickRef.current) return;
+                                          e.stopPropagation();
+                                          clearSingleClickTimer();
+                                          setPopout(null);
+                                          setQuickAdd(null);
+                                          setSubQuickAdd(null);
+                                          setOpenLooseDay(null);
+                                          setAssignPickerTodoId(null);
+                                          setSettingsMenuOccKey(null);
+                                          setEditingTitleOccKey(null);
+                                          setEditingCatOccKey(null);
+                                          setEditingStartVal(minutesToTimeStr(occ.startMinutes));
+                                          setEditingEndVal(
+                                            minutesToTimeStr(occ.endMinutes) === '24:00'
+                                              ? '23:59'
+                                              : minutesToTimeStr(occ.endMinutes)
                                           );
+                                          setEditingTimeOccKey(occ.occurrenceKey);
                                         }
-                                      }}
-                                      ariaLabel="Endzeit"
-                                      className="!border-slate-300 !px-1 !py-0 !text-[10px]"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => commitTimeEdit()}
-                                      className="rounded p-0.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                                      aria-label="Fertig"
-                                    >
-                                      <Check className="h-2.5 w-2.5" />
-                                    </button>
-                                  </span>
-                                ) : (
-                                  <span
-                                    data-week-popover-trigger={isMobile ? undefined : 'true'}
-                                    data-popover-owner={isMobile ? undefined : `occ:${occ.occurrenceKey}`}
-                                    onClick={
-                                      isMobile
-                                        ? undefined
-                                        : (e) => {
-                                            if (suppressNextClickRef.current) return;
-                                            e.stopPropagation();
-                                            scheduleSingleClickPopout(occ.occurrenceKey);
-                                          }
-                                    }
-                                    onDoubleClick={
-                                      isMobile
-                                        ? undefined
-                                        : (e) => {
-                                            if (suppressNextClickRef.current) return;
-                                            e.stopPropagation();
-                                            clearSingleClickTimer();
-                                            setPopout(null);
-                                            setQuickAdd(null);
-                                            setSubQuickAdd(null);
-                                            setOpenLooseDay(null);
-                                            setAssignPickerTodoId(null);
-                                            setSettingsMenuOccKey(null);
-                                            setEditingTitleOccKey(null);
-                                            setEditingCatOccKey(null);
-                                            setEditingStartVal(minutesToTimeStr(occ.startMinutes));
-                                            setEditingEndVal(
-                                              minutesToTimeStr(occ.endMinutes) === '24:00'
-                                                ? '23:59'
-                                                : minutesToTimeStr(occ.endMinutes)
-                                            );
-                                            setEditingTimeOccKey(occ.occurrenceKey);
-                                          }
-                                    }
-                                    className={`font-mono-tabular truncate rounded px-0.5 text-[9px] leading-none sm:text-[10px] ${
-                                      isMobile ? '' : 'cursor-pointer hover:bg-black/10'
-                                    }`}
-                                    style={{
-                                      color: cardMutedText,
-                                      flex: '0 1000 auto',
-                                      minWidth: 0,
-                                    }}
-                                    title={
-                                      isMobile
-                                        ? undefined
-                                        : 'Klick: Details · Doppelklick: Uhrzeit ändern'
-                                    }
-                                  >
-                                    {minutesToTimeStr(occ.startMinutes)}–
-                                    {minutesToTimeStr(effectiveEndMinutes)}
-                                  </span>
-                                )}
-                                {occ.todos.length > 0 && !isEditingTime && (
+                                  }
+                                  className={`font-mono-tabular truncate rounded px-0.5 text-[9px] leading-none sm:text-[10px] ${
+                                    isMobile ? '' : 'cursor-pointer hover:bg-black/10'
+                                  }`}
+                                  style={{
+                                    color: cardMutedText,
+                                    flex: '0 1000 auto',
+                                    minWidth: 0,
+                                  }}
+                                  title={
+                                    isMobile
+                                      ? undefined
+                                      : 'Klick: Details · Doppelklick: Uhrzeit ändern'
+                                  }
+                                >
+                                  {minutesToTimeStr(occ.startMinutes)}–
+                                  {minutesToTimeStr(effectiveEndMinutes)}
+                                </span>
+                                {occ.todos.length > 0 && (
                                   <span
                                     className="font-mono-tabular truncate text-[9px] leading-none sm:text-[10px]"
                                     style={{
@@ -2851,109 +2785,54 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             style={{color: cardMutedText}}
                           >
                             <div className="flex min-w-0 flex-wrap items-center gap-1">
-                              {isEditingTime ? (
-                                <span
-                                  data-no-drag="true"
-                                  data-week-popover="true"
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="inline-flex items-center gap-0.5 rounded bg-white/95 px-1 py-0.5 text-[10px] text-slate-900 shadow-xs"
-                                >
-                                  <ClockTimePicker
-                                    compact
-                                    hideIcon
-                                    value={editingStartVal}
-                                    onChange={(nextStart) => {
-                                      setEditingStartVal(nextStart);
-                                      if (nextStart && editingEndVal && editingEndVal > nextStart) {
-                                        onMoveOrResize(
-                                          occ.event,
-                                          occ.originalDate,
-                                          dateAndTimeToIso(occ.displayDate, nextStart),
-                                          dateAndTimeToIso(occ.displayDate, editingEndVal)
-                                        );
+                              <span
+                                data-week-popover-trigger={isMobile ? undefined : 'true'}
+                                data-popover-owner={isMobile ? undefined : `occ:${occ.occurrenceKey}`}
+                                onClick={
+                                  isMobile
+                                    ? undefined
+                                    : (e) => {
+                                        if (suppressNextClickRef.current) return;
+                                        e.stopPropagation();
+                                        scheduleSingleClickPopout(occ.occurrenceKey);
                                       }
-                                    }}
-                                    ariaLabel="Startzeit"
-                                    className="!border-slate-300 !px-1 !py-0 !text-[10px]"
-                                  />
-                                  <span className="text-slate-400">–</span>
-                                  <ClockTimePicker
-                                    compact
-                                    hideIcon
-                                    value={editingEndVal}
-                                    onChange={(nextEnd) => {
-                                      setEditingEndVal(nextEnd);
-                                      if (editingStartVal && nextEnd && nextEnd > editingStartVal) {
-                                        onMoveOrResize(
-                                          occ.event,
-                                          occ.originalDate,
-                                          dateAndTimeToIso(occ.displayDate, editingStartVal),
-                                          dateAndTimeToIso(occ.displayDate, nextEnd)
+                                }
+                                onDoubleClick={
+                                  isMobile
+                                    ? undefined
+                                    : (e) => {
+                                        if (suppressNextClickRef.current) return;
+                                        e.stopPropagation();
+                                        clearSingleClickTimer();
+                                        setPopout(null);
+                                        setQuickAdd(null);
+                                        setSubQuickAdd(null);
+                                        setOpenLooseDay(null);
+                                        setAssignPickerTodoId(null);
+                                        setSettingsMenuOccKey(null);
+                                        setEditingTitleOccKey(null);
+                                        setEditingCatOccKey(null);
+                                        setEditingStartVal(minutesToTimeStr(occ.startMinutes));
+                                        setEditingEndVal(
+                                          minutesToTimeStr(occ.endMinutes) === '24:00'
+                                            ? '23:59'
+                                            : minutesToTimeStr(occ.endMinutes)
                                         );
+                                        setEditingTimeOccKey(occ.occurrenceKey);
                                       }
-                                    }}
-                                    ariaLabel="Endzeit"
-                                    className="!border-slate-300 !px-1 !py-0 !text-[10px]"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => commitTimeEdit()}
-                                    className="rounded p-0.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                                    aria-label="Fertig"
-                                  >
-                                    <Check className="h-2.5 w-2.5" />
-                                  </button>
-                                </span>
-                              ) : (
-                                <span
-                                  data-week-popover-trigger={isMobile ? undefined : 'true'}
-                                  data-popover-owner={isMobile ? undefined : `occ:${occ.occurrenceKey}`}
-                                  onClick={
-                                    isMobile
-                                      ? undefined
-                                      : (e) => {
-                                          if (suppressNextClickRef.current) return;
-                                          e.stopPropagation();
-                                          scheduleSingleClickPopout(occ.occurrenceKey);
-                                        }
-                                  }
-                                  onDoubleClick={
-                                    isMobile
-                                      ? undefined
-                                      : (e) => {
-                                          if (suppressNextClickRef.current) return;
-                                          e.stopPropagation();
-                                          clearSingleClickTimer();
-                                          setPopout(null);
-                                          setQuickAdd(null);
-                                          setSubQuickAdd(null);
-                                          setOpenLooseDay(null);
-                                          setAssignPickerTodoId(null);
-                                          setSettingsMenuOccKey(null);
-                                          setEditingTitleOccKey(null);
-                                          setEditingCatOccKey(null);
-                                          setEditingStartVal(minutesToTimeStr(occ.startMinutes));
-                                          setEditingEndVal(
-                                            minutesToTimeStr(occ.endMinutes) === '24:00'
-                                              ? '23:59'
-                                              : minutesToTimeStr(occ.endMinutes)
-                                          );
-                                          setEditingTimeOccKey(occ.occurrenceKey);
-                                        }
-                                  }
-                                  className={`font-mono-tabular rounded ${
-                                    isMobile ? '' : 'cursor-pointer hover:bg-black/10'
-                                  }`}
-                                  title={
-                                    isMobile
-                                      ? undefined
-                                      : 'Klick: Details · Doppelklick: Uhrzeit ändern'
-                                  }
-                                >
-                                  {minutesToTimeStr(occ.startMinutes)}–
-                                  {minutesToTimeStr(effectiveEndMinutes)}
-                                </span>
-                              )}
+                                }
+                                className={`font-mono-tabular rounded ${
+                                  isMobile ? '' : 'cursor-pointer hover:bg-black/10'
+                                }`}
+                                title={
+                                  isMobile
+                                    ? undefined
+                                    : 'Klick: Details · Doppelklick: Uhrzeit ändern'
+                                }
+                              >
+                                {minutesToTimeStr(occ.startMinutes)}–
+                                {minutesToTimeStr(effectiveEndMinutes)}
+                              </span>
                               <span
                                 data-week-popover-trigger={isMobile ? undefined : 'true'}
                                 data-popover-owner={isMobile ? undefined : `occ:${occ.occurrenceKey}`}
@@ -3082,100 +2961,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           </div>
                         )}
 
-                        {/* Inline Category & Color Picker directly inside the event card */}
-                        {isEditingCat && (
-                          <div
-                            data-no-drag="true"
-                            data-week-popover="true"
-                            onClick={(e) => e.stopPropagation()}
-                            className="mt-1 rounded-md border border-black/15 bg-black/10 p-1.5 text-[10px]"
-                          >
-                            <div className="mb-1 flex items-center justify-between gap-1">
-                              <span className="font-semibold opacity-90">
-                                Kategorie
-                              </span>
-                              <div className="flex items-center gap-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setShowInlineColorWheel((v) => !v)}
-                                  className="rounded p-0.5 hover:bg-black/15"
-                                  title="Farbenrad"
-                                >
-                                  <Palette className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingCatOccKey(null);
-                                    setShowInlineColorWheel(false);
-                                  }}
-                                  className="rounded p-0.5 hover:bg-black/15"
-                                  aria-label="Schließen"
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
-                              </div>
-                            </div>
-                            <div className="flex flex-wrap gap-1">
-                              {categories.map((cat) => {
-                                const active =
-                                  occ.event.category_id === cat.id && !occ.event.custom_color;
-                                return (
-                                  <button
-                                    key={cat.id}
-                                    type="button"
-                                    onClick={async () => {
-                                      await onUpdateEventDetails(occ, {
-                                        category_id: cat.id,
-                                        custom_color: null,
-                                      });
-                                      setEditingCatOccKey(null);
-                                      setShowInlineColorWheel(false);
-                                    }}
-                                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-                                      active
-                                        ? 'border-slate-900 bg-slate-900 text-white'
-                                        : 'border-white/50 bg-white/90 text-slate-900 hover:bg-white'
-                                    }`}
-                                  >
-                                    <span
-                                      className="h-2 w-2 rounded-full"
-                                      style={{backgroundColor: cat.color}}
-                                    />
-                                    <span>{cat.name}</span>
-                                  </button>
-                                );
-                              })}
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await onUpdateEventDetails(occ, {
-                                    category_id: null,
-                                    custom_color: null,
-                                  });
-                                  setEditingCatOccKey(null);
-                                }}
-                                className="rounded border border-white/50 bg-white/85 px-1.5 py-0.5 text-[10px] text-slate-800 hover:bg-white"
-                              >
-                                Keine
-                              </button>
-                            </div>
-                            {showInlineColorWheel && (
-                              <div className="mt-1.5 flex justify-center rounded bg-white/95 p-1.5">
-                                <ColorWheel
-                                  value={occ.event.custom_color || occ.colorHex}
-                                  onChange={(hex) =>
-                                    void onUpdateEventDetails(occ, {
-                                      category_id: null,
-                                      custom_color: hex,
-                                    })
-                                  }
-                                  size={108}
-                                />
-                              </div>
-                            )}
-                          </div>
-                        )}
+
 
                         {/* Inline sub-event creation directly inside spacious event blocks (auto-saves without save button) */}
                         {activeSubQuickAddForThis && heightPx >= 110 && (
@@ -3457,6 +3243,178 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           <Plus className="h-2.5 w-2.5" />
                         </button>
                       </div>
+
+                      {/* Floating Time Editor Popover (keeps card stationary without jumping) */}
+                      {isEditingTime && (
+                        <div
+                          data-no-drag="true"
+                          data-week-popover="true"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          className={`absolute z-50 w-52 rounded-xl border border-slate-200 bg-white p-2.5 text-slate-900 shadow-2xl ${
+                            popoverAlignRight ? 'right-0' : 'left-0'
+                          } ${
+                            topPx + 140 > 24 * hourHeight
+                              ? 'bottom-full mb-1'
+                              : 'top-full mt-1'
+                          }`}
+                        >
+                          <div className="mb-1.5 flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-semibold text-slate-700">
+                              Uhrzeit ändern
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => commitTimeEdit()}
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                              aria-label="Fertig"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <ClockTimePicker
+                              compact
+                              hideIcon
+                              value={editingStartVal}
+                              onChange={(nextStart) => {
+                                setEditingStartVal(nextStart);
+                                if (nextStart && editingEndVal && editingEndVal > nextStart) {
+                                  onMoveOrResize(
+                                    occ.event,
+                                    occ.originalDate,
+                                    dateAndTimeToIso(occ.displayDate, nextStart),
+                                    dateAndTimeToIso(occ.displayDate, editingEndVal)
+                                  );
+                                }
+                              }}
+                              ariaLabel="Startzeit"
+                              className="flex-1 !border-slate-300 !px-1.5 !py-1 !text-xs"
+                            />
+                            <span className="text-slate-400">–</span>
+                            <ClockTimePicker
+                              compact
+                              hideIcon
+                              value={editingEndVal}
+                              onChange={(nextEnd) => {
+                                setEditingEndVal(nextEnd);
+                                if (editingStartVal && nextEnd && nextEnd > editingStartVal) {
+                                  onMoveOrResize(
+                                    occ.event,
+                                    occ.originalDate,
+                                    dateAndTimeToIso(occ.displayDate, editingStartVal),
+                                    dateAndTimeToIso(occ.displayDate, nextEnd)
+                                  );
+                                }
+                              }}
+                              ariaLabel="Endzeit"
+                              className="flex-1 !border-slate-300 !px-1.5 !py-1 !text-xs"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Floating Category & Color Picker Popover (keeps card stationary without jumping) */}
+                      {isEditingCat && (
+                        <div
+                          data-no-drag="true"
+                          data-week-popover="true"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          className={`absolute z-50 w-56 rounded-xl border border-slate-200 bg-white p-2.5 text-slate-900 shadow-2xl ${
+                            popoverAlignRight ? 'right-0' : 'left-0'
+                          } ${
+                            topPx + 220 > 24 * hourHeight
+                              ? 'bottom-full mb-1'
+                              : 'top-full mt-1'
+                          }`}
+                        >
+                          <div className="mb-1.5 flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-semibold text-slate-700">
+                              Kategorie &amp; Farbe
+                            </span>
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setShowInlineColorWheel((v) => !v)}
+                                className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                                title="Farbenrad"
+                              >
+                                <Palette className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCatOccKey(null);
+                                  setShowInlineColorWheel(false);
+                                }}
+                                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                aria-label="Schließen"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {categories.map((cat) => {
+                              const active =
+                                occ.event.category_id === cat.id && !occ.event.custom_color;
+                              return (
+                                <button
+                                  key={cat.id}
+                                  type="button"
+                                  onClick={async () => {
+                                    await onUpdateEventDetails(occ, {
+                                      category_id: cat.id,
+                                      custom_color: null,
+                                    });
+                                    setEditingCatOccKey(null);
+                                    setShowInlineColorWheel(false);
+                                  }}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium ${
+                                    active
+                                      ? 'border-slate-900 bg-slate-900 text-white'
+                                      : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <span
+                                    className="h-2 w-2 rounded-full"
+                                    style={{backgroundColor: cat.color}}
+                                  />
+                                  <span>{cat.name}</span>
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onUpdateEventDetails(occ, {
+                                  category_id: null,
+                                  custom_color: null,
+                                });
+                                setEditingCatOccKey(null);
+                              }}
+                              className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-100"
+                            >
+                              Keine
+                            </button>
+                          </div>
+                          {showInlineColorWheel && (
+                            <div className="mt-2 flex justify-center rounded-lg border border-slate-100 bg-slate-50 p-1.5">
+                              <ColorWheel
+                                value={occ.event.custom_color || occ.colorHex}
+                                onChange={(hex) =>
+                                  void onUpdateEventDetails(occ, {
+                                    category_id: null,
+                                    custom_color: hex,
+                                  })
+                                }
+                                size={116}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {/* Settings Dropdown Menu for compact / narrow event cards */}
                       {isSettingsOpen && (
