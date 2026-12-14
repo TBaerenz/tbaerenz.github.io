@@ -403,6 +403,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
   const suppressNextClickRef = useRef(false);
   const suppressClickTimerRef = useRef<number | null>(null);
+  const dismissTapRef = useRef<{x: number; y: number; timerId: number} | null>(null);
   const triggerSuppressNextClick = useCallback(() => {
     suppressNextClickRef.current = true;
     if (suppressClickTimerRef.current) {
@@ -415,9 +416,35 @@ export const WeekView: React.FC<WeekViewProps> = ({
   }, []);
 
   useEffect(() => {
+    const handleDocClickCapture = (e: MouseEvent) => {
+      const d = dismissTapRef.current;
+      if (!d) return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 28) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      window.clearTimeout(d.timerId);
+      dismissTapRef.current = null;
+    };
+    const handleDocPointerMoveCancelDismiss = (e: PointerEvent) => {
+      const d = dismissTapRef.current;
+      if (!d) return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 12) {
+        window.clearTimeout(d.timerId);
+        dismissTapRef.current = null;
+      }
+    };
+    document.addEventListener('click', handleDocClickCapture, true);
+    document.addEventListener('pointermove', handleDocPointerMoveCancelDismiss, true);
     return () => {
+      document.removeEventListener('click', handleDocClickCapture, true);
+      document.removeEventListener('pointermove', handleDocPointerMoveCancelDismiss, true);
       if (suppressClickTimerRef.current) {
         window.clearTimeout(suppressClickTimerRef.current);
+      }
+      if (dismissTapRef.current) {
+        window.clearTimeout(dismissTapRef.current.timerId);
+        dismissTapRef.current = null;
       }
     };
   }, []);
@@ -529,27 +556,75 @@ export const WeekView: React.FC<WeekViewProps> = ({
         openLooseDay ||
         datePickerOpen ||
         assignPickerTodoId ||
+        editingTitleOccKey ||
         editingTimeOccKey ||
         editingCatOccKey
     );
     if (!hasOpenPopover) return;
+
+    const activePopoverOwner = datePickerOpen
+      ? 'datepicker'
+      : openLooseDay
+        ? `loose:${openLooseDay}`
+        : popout
+          ? `occ:${popout.occurrenceKey}`
+          : quickAdd
+            ? `occ:${quickAdd.occurrenceKey}`
+            : subQuickAdd
+              ? `occ:${subQuickAdd.occurrenceKey}`
+              : editingTimeOccKey
+                ? `occ:${editingTimeOccKey}`
+                : editingCatOccKey
+                  ? `occ:${editingCatOccKey}`
+                  : editingTitleOccKey
+                    ? `occ:${editingTitleOccKey}`
+                    : null;
 
     const handleDocPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
       if (
         target.closest('[data-week-popover="true"]') ||
-        target.closest('[data-week-popover-trigger="true"]') ||
         target.closest('[data-clock-popover="true"]')
       ) {
         return;
       }
+      const triggerEl = target.closest('[data-week-popover-trigger="true"]') as HTMLElement | null;
+      if (
+        triggerEl &&
+        activePopoverOwner &&
+        triggerEl.dataset.popoverOwner === activePopoverOwner
+      ) {
+        return;
+      }
+
+      if (dismissTapRef.current) {
+        window.clearTimeout(dismissTapRef.current.timerId);
+      }
+      const timerId = window.setTimeout(() => {
+        dismissTapRef.current = null;
+      }, 500);
+      dismissTapRef.current = {x: e.clientX, y: e.clientY, timerId};
+      triggerSuppressNextClick();
+
+      if (pendingCreateRef.current) {
+        window.clearTimeout(pendingCreateRef.current.timerId);
+        pendingCreateRef.current = null;
+      }
+      if (pendingTouchMoveRef.current) {
+        window.clearTimeout(pendingTouchMoveRef.current.timerId);
+        pendingTouchMoveRef.current = null;
+      }
+
       flushWeekDrafts();
       setPopout(null);
       setPopoutShowDone(false);
+      setQuickAdd(null);
+      setSubQuickAdd(null);
       setOpenLooseDay(null);
       setDatePickerOpen(false);
       setAssignPickerTodoId(null);
+      setEditingTitleOccKey(null);
       setEditingCatOccKey(null);
       setShowInlineColorWheel(false);
     };
@@ -586,9 +661,11 @@ export const WeekView: React.FC<WeekViewProps> = ({
     openLooseDay,
     datePickerOpen,
     assignPickerTodoId,
+    editingTitleOccKey,
     editingTimeOccKey,
     editingCatOccKey,
     flushWeekDrafts,
+    triggerSuppressNextClick,
   ]);
 
   const occurrencesByDate = useMemo(() => {
@@ -1103,6 +1180,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
             <button
               type="button"
               data-week-popover-trigger="true"
+              data-popover-owner="datepicker"
               onClick={() => {
                 setPopout(null);
                 setQuickAdd(null);
@@ -1266,6 +1344,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   <button
                     type="button"
                     data-week-popover-trigger="true"
+                    data-popover-owner={`loose:${dateStr}`}
                     onClick={() => {
                       setOpenLooseDay(isLooseOpen ? null : dateStr);
                       setLooseInput('');
@@ -1285,6 +1364,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                 <button
                   type="button"
                   data-week-popover-trigger="true"
+                  data-popover-owner={`loose:${dateStr}`}
                   onClick={() => {
                     setOpenLooseDay(isLooseOpen ? null : dateStr);
                     setLooseInput('');
@@ -1566,13 +1646,16 @@ export const WeekView: React.FC<WeekViewProps> = ({
         })}
       </div>
 
-      {/* Scrollable 24h Time Grid (touch-pan-y until long-press activates create) */}
+      {/* Scrollable 24h Time Grid (touch-auto until drag activates so rotated mobile view scrolls cleanly) */}
       <div
         ref={scrollContainerRef}
-        className={`relative flex-1 overflow-y-auto overflow-x-hidden ${
-          drag?.mode === 'create' || drag?.mode === 'move' || drag?.mode === 'resize'
+        className={`relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${
+          drag?.mode === 'create' ||
+          drag?.mode === 'move' ||
+          drag?.mode === 'resize' ||
+          drag?.mode === 'zoom'
             ? 'touch-none'
-            : 'touch-pan-y'
+            : 'touch-auto'
         }`}
       >
         <div
@@ -1641,6 +1724,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                 }`}
                 onPointerDown={(e) => {
                   if (e.button !== 0) return;
+                  if (dismissTapRef.current) return;
                   if ((e.target as HTMLElement).closest('[data-event-block="true"]')) return;
                   if ((e.target as HTMLElement).closest('[data-week-popover="true"]')) return;
                   if ((e.target as HTMLElement).closest('[data-clock-popover="true"]')) return;
@@ -1969,6 +2053,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         }}
                         onPointerDown={(e) => {
                           if (e.button !== 0) return;
+                          if (dismissTapRef.current) return;
                           if ((e.target as HTMLElement).closest('[data-no-drag="true"]')) {
                             return;
                           }
@@ -2050,6 +2135,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             {isCompact && (
                               <span
                                 data-week-popover-trigger="true"
+                                data-popover-owner={`occ:${occ.occurrenceKey}`}
                                 onClick={(e) => {
                                   if (suppressNextClickRef.current) return;
                                   e.stopPropagation();
@@ -2073,6 +2159,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               <input
                                 type="text"
                                 data-no-drag="true"
+                                data-week-popover="true"
                                 autoFocus
                                 value={editingTitleVal}
                                 onClick={(e) => e.stopPropagation()}
@@ -2171,6 +2258,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 ) : (
                                   <span
                                     data-week-popover-trigger="true"
+                                    data-popover-owner={`occ:${occ.occurrenceKey}`}
                                     onClick={(e) => {
                                       if (suppressNextClickRef.current) return;
                                       e.stopPropagation();
@@ -2224,6 +2312,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               <button
                                 type="button"
                                 data-week-popover-trigger="true"
+                                data-popover-owner={`occ:${occ.occurrenceKey}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setPopout(null);
@@ -2358,6 +2447,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               ) : (
                                 <span
                                   data-week-popover-trigger="true"
+                                  data-popover-owner={`occ:${occ.occurrenceKey}`}
                                   onClick={(e) => {
                                     if (suppressNextClickRef.current) return;
                                     e.stopPropagation();
@@ -2384,6 +2474,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               )}
                               <span
                                 data-week-popover-trigger="true"
+                                data-popover-owner={`occ:${occ.occurrenceKey}`}
                                 onClick={(e) => {
                                   if (suppressNextClickRef.current) return;
                                   e.stopPropagation();
@@ -2424,6 +2515,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 type="button"
                                 data-no-drag="true"
                                 data-week-popover-trigger="true"
+                                data-popover-owner={`occ:${occ.occurrenceKey}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setPopout(null);
@@ -2458,6 +2550,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               type="button"
                               data-no-drag="true"
                               data-week-popover-trigger="true"
+                              data-popover-owner={`occ:${occ.occurrenceKey}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setPopout(null);
@@ -2730,6 +2823,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               key={item.id}
                               type="button"
                               data-week-popover-trigger="true"
+                              data-popover-owner={`occ:${occ.occurrenceKey}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setQuickAdd(null);
@@ -2777,6 +2871,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                         <button
                           type="button"
                           data-week-popover-trigger="true"
+                          data-popover-owner={`occ:${occ.occurrenceKey}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             setPopout(null);

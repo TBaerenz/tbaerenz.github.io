@@ -321,6 +321,8 @@ export const DayView: React.FC<DayViewProps> = ({
 
   const suppressNextEventClickRef = useRef(false);
   const suppressEventClickTimerRef = useRef<number | null>(null);
+  const mobileBackdropDownRef = useRef(false);
+  const dismissTapRef = useRef<{x: number; y: number; timerId: number} | null>(null);
   const triggerSuppressEventClick = useCallback(() => {
     suppressNextEventClickRef.current = true;
     if (suppressEventClickTimerRef.current) {
@@ -333,10 +335,36 @@ export const DayView: React.FC<DayViewProps> = ({
   }, []);
 
   useEffect(() => {
+    const handleDocClickCapture = (e: MouseEvent) => {
+      const d = dismissTapRef.current;
+      if (!d) return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 28) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      window.clearTimeout(d.timerId);
+      dismissTapRef.current = null;
+    };
+    const handleDocPointerMoveCancelDismiss = (e: PointerEvent) => {
+      const d = dismissTapRef.current;
+      if (!d) return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 12) {
+        window.clearTimeout(d.timerId);
+        dismissTapRef.current = null;
+      }
+    };
+    document.addEventListener('click', handleDocClickCapture, true);
+    document.addEventListener('pointermove', handleDocPointerMoveCancelDismiss, true);
     return () => {
+      document.removeEventListener('click', handleDocClickCapture, true);
+      document.removeEventListener('pointermove', handleDocPointerMoveCancelDismiss, true);
       if (recentMoveTimerRef.current) window.clearTimeout(recentMoveTimerRef.current);
       if (suppressEventClickTimerRef.current) {
         window.clearTimeout(suppressEventClickTimerRef.current);
+      }
+      if (dismissTapRef.current) {
+        window.clearTimeout(dismissTapRef.current.timerId);
+        dismissTapRef.current = null;
       }
     };
   }, []);
@@ -544,6 +572,34 @@ export const DayView: React.FC<DayViewProps> = ({
       ) {
         return;
       }
+
+      if (
+        inlineNewTodo ||
+        inlineNewSub ||
+        editingTimeOccKey ||
+        editingCatOccKey ||
+        editingSubEventTimeId ||
+        assignPopoverTodoId
+      ) {
+        if (dismissTapRef.current) {
+          window.clearTimeout(dismissTapRef.current.timerId);
+        }
+        const timerId = window.setTimeout(() => {
+          dismissTapRef.current = null;
+        }, 500);
+        dismissTapRef.current = {x: e.clientX, y: e.clientY, timerId};
+        triggerSuppressEventClick();
+      }
+
+      if (pendingCreateRef.current) {
+        window.clearTimeout(pendingCreateRef.current.timerId);
+        pendingCreateRef.current = null;
+      }
+      if (pendingTouchMoveRef.current) {
+        window.clearTimeout(pendingTouchMoveRef.current.timerId);
+        pendingTouchMoveRef.current = null;
+      }
+
       flushInlineDrafts();
       setEditingCatOccKey(null);
       setEditingSubEventTimeId(null);
@@ -584,6 +640,7 @@ export const DayView: React.FC<DayViewProps> = ({
     assignPopoverTodoId,
     mobileOverlayOccKey,
     flushInlineDrafts,
+    triggerSuppressEventClick,
   ]);
 
   const effectiveFocusedOccurrenceKey = useMemo(() => {
@@ -1303,6 +1360,7 @@ export const DayView: React.FC<DayViewProps> = ({
         pendingCreateRef.current = null;
         if (!wasActivated) {
           createActiveRef.current = false;
+          triggerSuppressEventClick();
           onFocusOccurrence(null);
           return;
         }
@@ -1912,6 +1970,7 @@ export const DayView: React.FC<DayViewProps> = ({
             }}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
+              if (dismissTapRef.current) return;
               if ((e.target as HTMLElement).closest('[data-day-event="true"]')) return;
               if ((e.target as HTMLElement).closest('[data-day-ruler="true"]')) return;
               if ((e.target as HTMLElement).closest('[data-day-popover="true"]')) return;
@@ -2290,6 +2349,17 @@ export const DayView: React.FC<DayViewProps> = ({
                   <div
                     key={occ.occurrenceKey}
                     data-day-event="true"
+                    onClickCapture={(e) => {
+                      if (
+                        isSplitLayout &&
+                        effectiveFocusedOccurrenceKey !== null &&
+                        effectiveFocusedOccurrenceKey !== occ.occurrenceKey
+                      ) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onFocusOccurrence(null);
+                      }
+                    }}
                     ref={(el) => {
                       if (el) anchorRefs.current.set(`ev::${occ.occurrenceKey}`, el);
                       else anchorRefs.current.delete(`ev::${occ.occurrenceKey}`);
@@ -2341,6 +2411,15 @@ export const DayView: React.FC<DayViewProps> = ({
                     <div
                       onPointerDown={(e) => {
                         if (e.button !== 0) return;
+                        if (dismissTapRef.current) return;
+                        if (
+                          isSplitLayout &&
+                          effectiveFocusedOccurrenceKey !== null &&
+                          effectiveFocusedOccurrenceKey !== occ.occurrenceKey
+                        ) {
+                          e.stopPropagation();
+                          return;
+                        }
                         if (
                           (e.target as HTMLElement).closest(
                             'button, input, form, [data-day-popover="true"], [data-no-drag="true"]'
@@ -3400,6 +3479,13 @@ export const DayView: React.FC<DayViewProps> = ({
                         if (el) cardRefs.current.set(todo.id, el);
                         else cardRefs.current.delete(todo.id);
                       }}
+                      onClickCapture={(e) => {
+                        if (isDimmed) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onFocusOccurrence(null);
+                        }
+                      }}
                       style={{
                         backgroundColor: theme.lightBg,
                         borderColor: isRecent ? '#2563EB' : theme.lightBorder,
@@ -3761,6 +3847,13 @@ export const DayView: React.FC<DayViewProps> = ({
 
                           {doneTodos.length > 0 && (
                             <div
+                              onClickCapture={(e) => {
+                                if (isDimmed) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onFocusOccurrence(null);
+                                }
+                              }}
                               className={`relative z-20 rounded-xl border border-slate-200/90 bg-white/85 transition-opacity ${
                                 isDimmed ? 'opacity-45' : ''
                               }`}
@@ -3810,6 +3903,13 @@ export const DayView: React.FC<DayViewProps> = ({
                                 ref={(el) => {
                                   if (el) cardRefs.current.set(att.id, el);
                                   else cardRefs.current.delete(att.id);
+                                }}
+                                onClickCapture={(e) => {
+                                  if (isDimmed) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    onFocusOccurrence(null);
+                                  }
                                 }}
                                 style={{
                                   backgroundColor: theme.lightBg,
@@ -3866,9 +3966,19 @@ export const DayView: React.FC<DayViewProps> = ({
       {/* Mobile Portrait Overlay for Event To-Dos, Inline Editing & Attachments */}
       {!isSplitLayout && mobileOverlayOcc && (
         <div
+          data-day-popover="true"
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-xs"
           onPointerDown={(e) => {
-            if (e.target === e.currentTarget) setMobileOverlayOccKey(null);
+            e.stopPropagation();
+            mobileBackdropDownRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget && mobileBackdropDownRef.current) {
+              mobileBackdropDownRef.current = false;
+              triggerSuppressEventClick();
+              setMobileOverlayOccKey(null);
+            }
           }}
         >
           <div
