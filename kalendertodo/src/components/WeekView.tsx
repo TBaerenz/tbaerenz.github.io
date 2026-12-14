@@ -19,6 +19,7 @@ import {
   Plus,
   Repeat,
   RotateCw,
+  Settings,
   Star,
   Trash2,
   X,
@@ -334,6 +335,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   const [editingEndVal, setEditingEndVal] = useState('');
   const [editingCatOccKey, setEditingCatOccKey] = useState<string | null>(null);
   const [showInlineColorWheel, setShowInlineColorWheel] = useState(false);
+  const [settingsMenuOccKey, setSettingsMenuOccKey] = useState<string | null>(null);
 
   // Popout inline editing (Title / Time / Category & Color inside To-Do window)
   const [popoutEditField, setPopoutEditField] = useState<'title' | 'time' | 'cat' | null>(
@@ -636,7 +638,8 @@ export const WeekView: React.FC<WeekViewProps> = ({
         assignPickerTodoId ||
         editingTitleOccKey ||
         editingTimeOccKey ||
-        editingCatOccKey
+        editingCatOccKey ||
+        settingsMenuOccKey
     );
     if (!hasOpenPopover) return;
 
@@ -650,13 +653,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
             ? `occ:${quickAdd.occurrenceKey}`
             : subQuickAdd
               ? `occ:${subQuickAdd.occurrenceKey}`
-              : editingTimeOccKey
-                ? `occ:${editingTimeOccKey}`
-                : editingCatOccKey
-                  ? `occ:${editingCatOccKey}`
-                  : editingTitleOccKey
-                    ? `occ:${editingTitleOccKey}`
-                    : null;
+              : settingsMenuOccKey
+                ? `occ:${settingsMenuOccKey}`
+                : editingTimeOccKey
+                  ? `occ:${editingTimeOccKey}`
+                  : editingCatOccKey
+                    ? `occ:${editingCatOccKey}`
+                    : editingTitleOccKey
+                      ? `occ:${editingTitleOccKey}`
+                      : null;
 
     const handleDocPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
@@ -708,6 +713,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
       setAssignPickerTodoId(null);
       setEditingTitleOccKey(null);
       setEditingCatOccKey(null);
+      setSettingsMenuOccKey(null);
       setShowInlineColorWheel(false);
     };
 
@@ -725,6 +731,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         setEditingTitleOccKey(null);
         setEditingTimeOccKey(null);
         setEditingCatOccKey(null);
+        setSettingsMenuOccKey(null);
         setEditingTodoId(null);
         setShowInlineColorWheel(false);
       }
@@ -746,6 +753,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
     editingTitleOccKey,
     editingTimeOccKey,
     editingCatOccKey,
+    settingsMenuOccKey,
     flushWeekDrafts,
     triggerSuppressNextClick,
   ]);
@@ -2217,6 +2225,8 @@ export const WeekView: React.FC<WeekViewProps> = ({
                   const isEditingTitle = editingTitleOccKey === occ.occurrenceKey;
                   const isEditingTime = editingTimeOccKey === occ.occurrenceKey;
                   const isEditingCat = editingCatOccKey === occ.occurrenceKey;
+                  const isSettingsOpen = settingsMenuOccKey === occ.occurrenceKey;
+                  const collapseButtonsToSettings = isCompact || occ.layoutWidthPct < 60;
 
                   const centerRatio =
                     (dayIndex + (occ.layoutLeftPct + occ.layoutWidthPct / 2) / 100) /
@@ -2229,7 +2239,8 @@ export const WeekView: React.FC<WeekViewProps> = ({
                       activeSubQuickAddForThis ||
                       isEditingTitle ||
                       isEditingTime ||
-                      isEditingCat
+                      isEditingCat ||
+                      isSettingsOpen
                   );
 
                   const commitTitleEdit = async () => {
@@ -2647,7 +2658,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                             data-no-drag="true"
                             className="flex shrink-0 items-center gap-0.5"
                           >
-                            {isCompact && (
+                            {collapseButtonsToSettings ? (
                               <button
                                 type="button"
                                 data-week-popover-trigger="true"
@@ -2656,70 +2667,107 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   e.stopPropagation();
                                   setPopout(null);
                                   setQuickAdd(null);
+                                  setSubQuickAdd(null);
                                   setOpenLooseDay(null);
                                   setAssignPickerTodoId(null);
-                                  setSubQuickAdd(
-                                    activeSubQuickAddForThis
-                                      ? null
-                                      : {
-                                          occurrenceKey: occ.occurrenceKey,
-                                          title: '',
-                                          startTime: '',
-                                          endTime: '',
-                                        }
+                                  setEditingTitleOccKey(null);
+                                  setEditingTimeOccKey(null);
+                                  setEditingCatOccKey(null);
+                                  setSettingsMenuOccKey((prev) =>
+                                    prev === occ.occurrenceKey ? null : occ.occurrenceKey
                                   );
                                 }}
-                                className="rounded p-0.5 opacity-75 transition-opacity hover:bg-black/15 hover:opacity-100"
-                                title="Untertermin anlegen"
-                                aria-label="Untertermin anlegen"
+                                className={`relative rounded p-0.5 transition-opacity hover:bg-black/15 ${
+                                  isSettingsOpen
+                                    ? 'bg-black/15 opacity-100'
+                                    : 'opacity-80 hover:opacity-100'
+                                }`}
+                                title="Optionen (Untertermin, Anhänge, Wiederholung, Löschen)"
+                                aria-label="Termin-Optionen"
+                                aria-expanded={isSettingsOpen}
                               >
-                                <ListPlus className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                                <Settings className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                                {(occ.attachments.length > 0 || occ.isRecurring) && (
+                                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-current" />
+                                )}
                               </button>
+                            ) : (
+                              <>
+                                {isCompact && (
+                                  <button
+                                    type="button"
+                                    data-week-popover-trigger="true"
+                                    data-popover-owner={`occ:${occ.occurrenceKey}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPopout(null);
+                                      setQuickAdd(null);
+                                      setOpenLooseDay(null);
+                                      setAssignPickerTodoId(null);
+                                      setSubQuickAdd(
+                                        activeSubQuickAddForThis
+                                          ? null
+                                          : {
+                                              occurrenceKey: occ.occurrenceKey,
+                                              title: '',
+                                              startTime: '',
+                                              endTime: '',
+                                            }
+                                      );
+                                    }}
+                                    className="rounded p-0.5 opacity-75 transition-opacity hover:bg-black/15 hover:opacity-100"
+                                    title="Untertermin anlegen"
+                                    aria-label="Untertermin anlegen"
+                                  >
+                                    <ListPlus className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenEventAttachments(occ);
+                                  }}
+                                  className={`inline-flex items-center rounded p-0.5 transition-opacity hover:bg-black/15 ${
+                                    occ.attachments.length > 0
+                                      ? 'opacity-95'
+                                      : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
+                                  }`}
+                                  title="Anhänge & Links verwalten"
+                                  aria-label="Anhänge & Links"
+                                >
+                                  <Paperclip className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenEventRecurrence(occ);
+                                  }}
+                                  className={`rounded p-0.5 transition-opacity hover:bg-black/15 ${
+                                    occ.isRecurring
+                                      ? 'opacity-95'
+                                      : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
+                                  }`}
+                                  title="Wiederholung einstellen"
+                                  aria-label="Wiederholung"
+                                >
+                                  <Repeat className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onRequestDeleteEvent(occ);
+                                  }}
+                                  className="rounded p-0.5 opacity-70 transition-opacity hover:bg-red-500/20 hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                                  title="Als ausgefallen markieren oder löschen"
+                                  aria-label="Termin entfernen"
+                                >
+                                  <Trash2 className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+                                </button>
+                              </>
                             )}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenEventAttachments(occ);
-                              }}
-                              className={`inline-flex items-center rounded p-0.5 transition-opacity hover:bg-black/15 ${
-                                occ.attachments.length > 0
-                                  ? 'opacity-95'
-                                  : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
-                              }`}
-                              title="Anhänge & Links verwalten"
-                              aria-label="Anhänge & Links"
-                            >
-                              <Paperclip className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenEventRecurrence(occ);
-                              }}
-                              className={`rounded p-0.5 transition-opacity hover:bg-black/15 ${
-                                occ.isRecurring
-                                  ? 'opacity-95'
-                                  : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100'
-                              }`}
-                              title="Wiederholung einstellen"
-                              aria-label="Wiederholung"
-                            >
-                              <Repeat className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onRequestDeleteEvent(occ);
-                              }}
-                              className="rounded p-0.5 opacity-70 transition-opacity hover:bg-red-500/20 hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-                              title="Als ausgefallen markieren oder löschen"
-                              aria-label="Termin entfernen"
-                            >
-                              <Trash2 className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                            </button>
                           </div>
                         </div>
 
@@ -2861,7 +2909,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               {occ.isCancelled && <span>· Ausgefallen</span>}
                             </div>
 
-                            {heightPx < 50 && (
+                            {heightPx < 50 && !collapseButtonsToSettings && (
                               <button
                                 type="button"
                                 data-no-drag="true"
@@ -3304,6 +3352,90 @@ export const WeekView: React.FC<WeekViewProps> = ({
                           <Plus className="h-2.5 w-2.5" />
                         </button>
                       </div>
+
+                      {/* Settings Dropdown Menu for compact / narrow event cards */}
+                      {isSettingsOpen && (
+                        <div
+                          data-no-drag="true"
+                          data-week-popover="true"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          className={`absolute z-50 w-44 rounded-xl border border-slate-200 bg-white p-1.5 text-slate-800 shadow-2xl ${
+                            popoutLeftSide ? 'right-0' : 'left-0'
+                          } ${
+                            topPx + 175 > 24 * hourHeight
+                              ? 'bottom-full mb-1'
+                              : 'top-full mt-1'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsMenuOccKey(null);
+                              setSubQuickAdd({
+                                occurrenceKey: occ.occurrenceKey,
+                                title: '',
+                                startTime: '',
+                                endTime: '',
+                              });
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                          >
+                            <ListPlus className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                            <span>Untertermin anlegen</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsMenuOccKey(null);
+                              onOpenEventAttachments(occ);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+                          >
+                            <span className="flex items-center gap-2">
+                              <Paperclip className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                              <span>Anhänge &amp; Links</span>
+                            </span>
+                            {occ.attachments.length > 0 && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                                {occ.attachments.length}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsMenuOccKey(null);
+                              onOpenEventRecurrence(occ);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium hover:bg-slate-100 ${
+                              occ.isRecurring ? 'text-blue-600' : 'text-slate-700'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2">
+                              <Repeat className="h-3.5 w-3.5 shrink-0" />
+                              <span>Wiederholung</span>
+                            </span>
+                            {occ.isRecurring && (
+                              <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600">
+                                Aktiv
+                              </span>
+                            )}
+                          </button>
+                          <div className="my-1 border-t border-slate-100" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsMenuOccKey(null);
+                              onRequestDeleteEvent(occ);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                            <span>Termin entfernen</span>
+                          </button>
+                        </div>
+                      )}
 
                       {/* Quick-Add Sub-Event Popover (for compact cards, analog clock + auto-save without save button) */}
                       {activeSubQuickAddForThis && heightPx < 110 && (
