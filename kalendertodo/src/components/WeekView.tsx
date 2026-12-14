@@ -349,9 +349,55 @@ export const WeekView: React.FC<WeekViewProps> = ({
     setPopoutColorWheel(false);
   }, [popout?.occurrenceKey]);
 
-  // Double-click To-Do rename state (loose & popout)
+  // Double-click / long-press To-Do rename state (loose & popout)
   const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
   const [editingTodoTitle, setEditingTodoTitle] = useState('');
+  const todoTitleLongPressRef = useRef<{
+    todoId: string;
+    startX: number;
+    startY: number;
+    timerId: number;
+  } | null>(null);
+
+  const clearTodoTitleLongPress = useCallback(() => {
+    const active = todoTitleLongPressRef.current;
+    if (active) {
+      window.clearTimeout(active.timerId);
+      todoTitleLongPressRef.current = null;
+    }
+  }, []);
+
+  const startTodoTitleLongPress = useCallback(
+    (e: React.PointerEvent, todo: TodoItem) => {
+      if (!onUpdateTodoFields || e.button > 0) return;
+      clearTodoTitleLongPress();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const timerId = window.setTimeout(() => {
+        todoTitleLongPressRef.current = null;
+        setEditingTodoId(todo.id);
+        setEditingTodoTitle(todo.title);
+      }, 450);
+      todoTitleLongPressRef.current = {
+        todoId: todo.id,
+        startX,
+        startY,
+        timerId,
+      };
+    },
+    [clearTodoTitleLongPress, onUpdateTodoFields]
+  );
+
+  const moveTodoTitleLongPress = useCallback(
+    (e: React.PointerEvent) => {
+      const active = todoTitleLongPressRef.current;
+      if (!active) return;
+      if (Math.hypot(e.clientX - active.startX, e.clientY - active.startY) > 8) {
+        clearTodoTitleLongPress();
+      }
+    },
+    [clearTodoTitleLongPress]
+  );
 
   // WeekView To-Do drag-and-drop state
   const [draggingTodoId, setDraggingTodoId] = useState<string | null>(null);
@@ -395,8 +441,9 @@ export const WeekView: React.FC<WeekViewProps> = ({
   useEffect(() => {
     return () => {
       if (recentMoveTimerRef.current) window.clearTimeout(recentMoveTimerRef.current);
+      clearTodoTitleLongPress();
     };
-  }, []);
+  }, [clearTodoTitleLongPress]);
 
   const pendingCreateRef = useRef<{
     dayIndex: number;
@@ -1664,6 +1711,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                               draggable={!isRenaming}
                               onDragStart={(e) => {
                                 e.stopPropagation();
+                                clearTodoTitleLongPress();
                                 setDraggingTodoId(todo.id);
                                 e.dataTransfer.setData('text/plain', todo.id);
                                 e.dataTransfer.effectAllowed = 'move';
@@ -1672,143 +1720,155 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 setDraggingTodoId(null);
                                 setDropTarget(null);
                               }}
-                              className={`flex items-start gap-1.5 rounded-lg px-1.5 py-1 hover:bg-slate-50 ${
+                              className={`space-y-1 rounded-lg px-1.5 py-1 hover:bg-slate-50 ${
                                 draggingTodoId === todo.id ? 'opacity-50' : ''
                               }`}
                             >
-                              <GripVertical className="mt-1 h-3 w-3 shrink-0 cursor-grab text-slate-400 opacity-60 hover:opacity-100" />
-                              <button
-                                type="button"
-                                onClick={() => onToggleTodo(todo.id, dateStr)}
-                                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                                  done
-                                    ? 'border-blue-600 bg-blue-600 text-white'
-                                    : 'border-slate-300 bg-white'
-                                }`}
-                                aria-label="Abhaken"
-                              >
-                                {done && <Check className="h-3 w-3" />}
-                              </button>
+                              <div className="flex items-start gap-1.5">
+                                <GripVertical className="mt-1 h-3 w-3 shrink-0 cursor-grab text-slate-400 opacity-60 hover:opacity-100" />
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleTodo(todo.id, dateStr)}
+                                  className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                    done
+                                      ? 'border-blue-600 bg-blue-600 text-white'
+                                      : 'border-slate-300 bg-white'
+                                  }`}
+                                  aria-label="Abhaken"
+                                >
+                                  {done && <Check className="h-3 w-3" />}
+                                </button>
 
-                              {isRenaming ? (
-                                <input
-                                  type="text"
-                                  autoFocus
-                                  value={editingTodoTitle}
-                                  onClick={(e) => e.stopPropagation()}
-                                  onChange={(e) => setEditingTodoTitle(e.target.value)}
-                                  onBlur={async () => {
-                                    const clean = editingTodoTitle.trim();
-                                    setEditingTodoId(null);
-                                    if (clean && clean !== todo.title && onUpdateTodoFields) {
-                                      await onUpdateTodoFields(todo.id, {title: clean});
-                                    }
-                                  }}
-                                  onKeyDown={async (e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
+                                {isRenaming ? (
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editingTodoTitle}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => setEditingTodoTitle(e.target.value)}
+                                    onBlur={async () => {
                                       const clean = editingTodoTitle.trim();
                                       setEditingTodoId(null);
                                       if (clean && clean !== todo.title && onUpdateTodoFields) {
                                         await onUpdateTodoFields(todo.id, {title: clean});
                                       }
-                                    } else if (e.key === 'Escape') {
-                                      setEditingTodoId(null);
-                                    }
-                                  }}
-                                  className="min-w-0 flex-1 rounded border border-blue-400 bg-white px-1.5 py-0.5 text-xs text-slate-900 outline-none"
-                                />
-                              ) : (
-                                <span
-                                  onDoubleClick={(e) => {
-                                    if (!onUpdateTodoFields) return;
-                                    e.stopPropagation();
-                                    setEditingTodoId(todo.id);
-                                    setEditingTodoTitle(todo.title);
-                                  }}
-                                  className={`min-w-0 flex-1 cursor-text text-left text-xs ${
-                                    done ? 'text-slate-400 line-through' : 'text-slate-800'
-                                  }`}
-                                  title="Doppelklick: Name ändern"
-                                >
-                                  {todo.title}
-                                </span>
-                              )}
+                                    }}
+                                    onKeyDown={async (e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        const clean = editingTodoTitle.trim();
+                                        setEditingTodoId(null);
+                                        if (clean && clean !== todo.title && onUpdateTodoFields) {
+                                          await onUpdateTodoFields(todo.id, {title: clean});
+                                        }
+                                      } else if (e.key === 'Escape') {
+                                        setEditingTodoId(null);
+                                      }
+                                    }}
+                                    className="min-w-0 flex-1 rounded border border-blue-400 bg-white px-1.5 py-0.5 text-xs text-slate-900 outline-none"
+                                  />
+                                ) : (
+                                  <span
+                                    onPointerDown={(e) => startTodoTitleLongPress(e, todo)}
+                                    onPointerMove={moveTodoTitleLongPress}
+                                    onPointerUp={clearTodoTitleLongPress}
+                                    onPointerCancel={clearTodoTitleLongPress}
+                                    onContextMenu={(e) => {
+                                      if (onUpdateTodoFields) e.preventDefault();
+                                    }}
+                                    onDoubleClick={(e) => {
+                                      if (!onUpdateTodoFields) return;
+                                      e.stopPropagation();
+                                      clearTodoTitleLongPress();
+                                      setEditingTodoId(todo.id);
+                                      setEditingTodoTitle(todo.title);
+                                    }}
+                                    className={`min-w-0 flex-1 cursor-text text-left text-xs break-words whitespace-normal ${
+                                      done ? 'text-slate-400 line-through' : 'text-slate-800'
+                                    }`}
+                                    title="Gedrückt halten oder Doppelklick: Name ändern"
+                                  >
+                                    {todo.title}
+                                  </span>
+                                )}
+                              </div>
 
-                              {onUpdateTodoFields && (
-                                <>
+                              <div className="flex items-center justify-end gap-0.5 pl-9">
+                                {onUpdateTodoFields && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void onUpdateTodoFields(todo.id, {
+                                          is_starred: !todo.is_starred,
+                                        })
+                                      }
+                                      className={`shrink-0 rounded p-1 ${
+                                        todo.is_starred
+                                          ? 'text-amber-500 hover:bg-amber-50'
+                                          : 'text-slate-300 hover:bg-slate-200/70 hover:text-amber-500'
+                                      }`}
+                                      title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                                      aria-label="Stern umschalten"
+                                    >
+                                      <Star
+                                        className="h-3 w-3"
+                                        fill={todo.is_starred ? 'currentColor' : 'none'}
+                                      />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void onUpdateTodoFields(todo.id, {
+                                          is_birthday: !todo.is_birthday,
+                                        })
+                                      }
+                                      className={`shrink-0 rounded p-1 ${
+                                        todo.is_birthday
+                                          ? 'bg-rose-50 text-rose-500 hover:bg-rose-100'
+                                          : 'text-slate-300 hover:bg-slate-200/70 hover:text-rose-500'
+                                      }`}
+                                      title={
+                                        todo.is_birthday
+                                          ? 'Geburtstag entfernen'
+                                          : 'Als Geburtstag markieren'
+                                      }
+                                      aria-label="Als Geburtstag markieren"
+                                    >
+                                      <Cake className="h-3 w-3" />
+                                    </button>
+                                  </>
+                                )}
+
+                                {onOpenLooseTodoRecurrence && (
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      void onUpdateTodoFields(todo.id, {
-                                        is_starred: !todo.is_starred,
-                                      })
-                                    }
-                                    className={`shrink-0 rounded p-1 ${
-                                      todo.is_starred
-                                        ? 'text-amber-500 hover:bg-amber-50'
-                                        : 'text-slate-300 hover:bg-slate-200/70 hover:text-amber-500'
+                                    onClick={() => onOpenLooseTodoRecurrence(todo)}
+                                    className={`shrink-0 rounded p-1 hover:bg-slate-200/70 ${
+                                      todo.recurrence_rule ? 'text-blue-600' : 'text-slate-400'
                                     }`}
-                                    title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
-                                    aria-label="Stern umschalten"
+                                    title="Wiederholung einstellen"
+                                    aria-label="Wiederholung einstellen"
                                   >
-                                    <Star
-                                      className="h-3 w-3"
-                                      fill={todo.is_starred ? 'currentColor' : 'none'}
-                                    />
+                                    <Repeat className="h-3 w-3" />
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void onUpdateTodoFields(todo.id, {
-                                        is_birthday: !todo.is_birthday,
-                                      })
-                                    }
-                                    className={`shrink-0 rounded p-1 ${
-                                      todo.is_birthday
-                                        ? 'bg-rose-50 text-rose-500 hover:bg-rose-100'
-                                        : 'text-slate-300 hover:bg-slate-200/70 hover:text-rose-500'
-                                    }`}
-                                    title={
-                                      todo.is_birthday
-                                        ? 'Geburtstag entfernen'
-                                        : 'Als Geburtstag markieren'
-                                    }
-                                    aria-label="Als Geburtstag markieren"
-                                  >
-                                    <Cake className="h-3 w-3" />
-                                  </button>
-                                </>
-                              )}
+                                )}
 
-                              {onOpenLooseTodoRecurrence && (
                                 <button
                                   type="button"
-                                  onClick={() => onOpenLooseTodoRecurrence(todo)}
-                                  className={`shrink-0 rounded p-1 hover:bg-slate-200/70 ${
-                                    todo.recurrence_rule ? 'text-blue-600' : 'text-slate-400'
-                                  }`}
-                                  title="Wiederholung einstellen"
-                                  aria-label="Wiederholung einstellen"
+                                  data-week-popover-trigger="true"
+                                  onClick={() =>
+                                    setAssignPickerTodoId(
+                                      pickerOpen ? null : `loose::${todo.id}`
+                                    )
+                                  }
+                                  className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                                  title="Verschieben / Termin zuweisen"
+                                  aria-label="Verschieben"
                                 >
-                                  <Repeat className="h-3 w-3" />
+                                  <ArrowRightLeft className="h-3 w-3" />
                                 </button>
-                              )}
-
-                              <button
-                                type="button"
-                                data-week-popover-trigger="true"
-                                onClick={() =>
-                                  setAssignPickerTodoId(
-                                    pickerOpen ? null : `loose::${todo.id}`
-                                  )
-                                }
-                                className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
-                                title="Verschieben / Termin zuweisen"
-                                aria-label="Verschieben"
-                              >
-                                <ArrowRightLeft className="h-3 w-3" />
-                              </button>
+                              </div>
                             </div>
 
                             {pickerOpen && (
@@ -3499,6 +3559,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                   draggable={!isRenaming}
                                   onDragStart={(e) => {
                                     e.stopPropagation();
+                                    clearTodoTitleLongPress();
                                     setDraggingTodoId(todo.id);
                                     e.dataTransfer.setData('text/plain', todo.id);
                                     e.dataTransfer.effectAllowed = 'move';
@@ -3507,7 +3568,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                     setDraggingTodoId(null);
                                     setDropTarget(null);
                                   }}
-                                  className={`rounded-lg border p-2 transition-all ${
+                                  className={`space-y-1.5 rounded-lg border p-2 transition-all ${
                                     isRecent
                                       ? 'border-blue-500 bg-blue-50/70 ring-2 ring-blue-500'
                                       : isClickedFocus
@@ -3522,39 +3583,53 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 >
                                   {sub && (
                                     <div
-                                      className={`mb-1 text-[10px] font-medium ${
+                                      className={`text-[10px] font-medium ${
                                         isRecent ? 'text-slate-500' : 'opacity-75'
                                       }`}
                                     >
                                       Untertermin: {sub.title}
                                     </div>
                                   )}
-                                  <div className="flex items-start justify-between gap-1.5">
-                                    <div className="flex min-w-0 flex-1 items-start gap-1.5 text-left">
-                                      <GripVertical className="mt-1 h-3 w-3 shrink-0 cursor-grab opacity-45 hover:opacity-100" />
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          onToggleTodo(todo.id, occ.displayDate)
-                                        }
-                                        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                                          done
-                                            ? 'border-blue-600 bg-blue-600 text-white'
-                                            : 'border-slate-400 bg-white'
-                                        }`}
-                                        aria-label="Abhaken"
-                                      >
-                                        {done && <Check className="h-3 w-3" />}
-                                      </button>
+                                  <div className="flex min-w-0 items-start gap-1.5 text-left">
+                                    <GripVertical className="mt-1 h-3 w-3 shrink-0 cursor-grab opacity-45 hover:opacity-100" />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onToggleTodo(todo.id, occ.displayDate)
+                                      }
+                                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                        done
+                                          ? 'border-blue-600 bg-blue-600 text-white'
+                                          : 'border-slate-400 bg-white'
+                                      }`}
+                                      aria-label="Abhaken"
+                                    >
+                                      {done && <Check className="h-3 w-3" />}
+                                    </button>
 
-                                      {isRenaming ? (
-                                        <input
-                                          type="text"
-                                          autoFocus
-                                          value={editingTodoTitle}
-                                          onClick={(e) => e.stopPropagation()}
-                                          onChange={(e) => setEditingTodoTitle(e.target.value)}
-                                          onBlur={async () => {
+                                    {isRenaming ? (
+                                      <input
+                                        type="text"
+                                        autoFocus
+                                        value={editingTodoTitle}
+                                        onClick={(e) => e.stopPropagation()}
+                                        onChange={(e) => setEditingTodoTitle(e.target.value)}
+                                        onBlur={async () => {
+                                          const clean = editingTodoTitle.trim();
+                                          setEditingTodoId(null);
+                                          if (
+                                            clean &&
+                                            clean !== todo.title &&
+                                            onUpdateTodoFields
+                                          ) {
+                                            await onUpdateTodoFields(todo.id, {
+                                              title: clean,
+                                            });
+                                          }
+                                        }}
+                                        onKeyDown={async (e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
                                             const clean = editingTodoTitle.trim();
                                             setEditingTodoId(null);
                                             if (
@@ -3566,113 +3641,105 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                                 title: clean,
                                               });
                                             }
-                                          }}
-                                          onKeyDown={async (e) => {
-                                            if (e.key === 'Enter') {
-                                              e.preventDefault();
-                                              const clean = editingTodoTitle.trim();
-                                              setEditingTodoId(null);
-                                              if (
-                                                clean &&
-                                                clean !== todo.title &&
-                                                onUpdateTodoFields
-                                              ) {
-                                                await onUpdateTodoFields(todo.id, {
-                                                  title: clean,
-                                                });
-                                              }
-                                            } else if (e.key === 'Escape') {
-                                              setEditingTodoId(null);
-                                            }
-                                          }}
-                                          className="min-w-0 flex-1 rounded border border-blue-400 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 outline-none"
-                                        />
-                                      ) : (
-                                        <span
-                                          onDoubleClick={(e) => {
-                                            if (!onUpdateTodoFields) return;
-                                            e.stopPropagation();
-                                            setEditingTodoId(todo.id);
-                                            setEditingTodoTitle(todo.title);
-                                          }}
-                                          className={`min-w-0 flex-1 cursor-text text-xs font-medium ${
-                                            done
-                                              ? 'line-through opacity-55'
-                                              : isRecent
-                                                ? 'text-slate-900'
-                                                : ''
-                                          }`}
-                                          title="Doppelklick: Name ändern"
-                                        >
-                                          {todo.title}
-                                        </span>
-                                      )}
-                                    </div>
-
-                                    <div className="flex shrink-0 items-center gap-0.5">
-                                      {onUpdateTodoFields && (
-                                        <>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              void onUpdateTodoFields(todo.id, {
-                                                is_starred: !todo.is_starred,
-                                              })
-                                            }
-                                            className={`rounded p-1 ${
-                                              todo.is_starred
-                                                ? 'text-amber-500 hover:bg-black/10'
-                                                : isRecent
-                                                  ? 'text-slate-400 hover:bg-white/70 hover:text-amber-500'
-                                                  : 'opacity-45 hover:bg-black/10 hover:opacity-100 hover:text-amber-600'
-                                            }`}
-                                            title={
-                                              todo.is_starred
-                                                ? 'Stern entfernen'
-                                                : 'Mit Stern markieren'
-                                            }
-                                            aria-label="Stern umschalten"
-                                          >
-                                            <Star
-                                              className="h-3.5 w-3.5"
-                                              fill={todo.is_starred ? 'currentColor' : 'none'}
-                                            />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              markRecentlyMoved(todo.id);
-                                              void onUpdateTodoFields(todo.id, {
-                                                priority: nextTodoPriority(todo.priority),
-                                              });
-                                            }}
-                                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                                              getPriorityMeta(todo.priority).className
-                                            }`}
-                                            title="Priorität wechseln (Niedrig → Mittel → Hoch)"
-                                          >
-                                            {getPriorityMeta(todo.priority).shortLabel}
-                                          </button>
-                                        </>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setAssignPickerTodoId(
-                                            pickerOpen ? null : `pop::${todo.id}`
-                                          )
-                                        }
-                                        className={`shrink-0 rounded p-1 ${
-                                          isRecent
-                                            ? 'text-slate-500 hover:bg-white/70 hover:text-slate-900'
-                                            : 'opacity-65 hover:bg-black/10 hover:opacity-100'
+                                          } else if (e.key === 'Escape') {
+                                            setEditingTodoId(null);
+                                          }
+                                        }}
+                                        className="min-w-0 flex-1 rounded border border-blue-400 bg-white px-1.5 py-0.5 text-xs font-medium text-slate-900 outline-none"
+                                      />
+                                    ) : (
+                                      <span
+                                        onPointerDown={(e) => startTodoTitleLongPress(e, todo)}
+                                        onPointerMove={moveTodoTitleLongPress}
+                                        onPointerUp={clearTodoTitleLongPress}
+                                        onPointerCancel={clearTodoTitleLongPress}
+                                        onContextMenu={(e) => {
+                                          if (onUpdateTodoFields) e.preventDefault();
+                                        }}
+                                        onDoubleClick={(e) => {
+                                          if (!onUpdateTodoFields) return;
+                                          e.stopPropagation();
+                                          clearTodoTitleLongPress();
+                                          setEditingTodoId(todo.id);
+                                          setEditingTodoTitle(todo.title);
+                                        }}
+                                        className={`min-w-0 flex-1 cursor-text text-xs font-medium break-words whitespace-normal ${
+                                          done
+                                            ? 'line-through opacity-55'
+                                            : isRecent
+                                              ? 'text-slate-900'
+                                              : ''
                                         }`}
-                                        title="Anderem Termin / Untertermin zuweisen"
-                                        aria-label="Zuweisen"
+                                        title="Gedrückt halten oder Doppelklick: Name ändern"
                                       >
-                                        <ArrowRightLeft className="h-3.5 w-3.5" />
-                                      </button>
-                                    </div>
+                                        {todo.title}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center justify-end gap-1 pl-9">
+                                    {onUpdateTodoFields && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void onUpdateTodoFields(todo.id, {
+                                              is_starred: !todo.is_starred,
+                                            })
+                                          }
+                                          className={`rounded p-1 ${
+                                            todo.is_starred
+                                              ? 'text-amber-500 hover:bg-black/10'
+                                              : isRecent
+                                                ? 'text-slate-400 hover:bg-white/70 hover:text-amber-500'
+                                                : 'opacity-45 hover:bg-black/10 hover:opacity-100 hover:text-amber-600'
+                                          }`}
+                                          title={
+                                            todo.is_starred
+                                              ? 'Stern entfernen'
+                                              : 'Mit Stern markieren'
+                                          }
+                                          aria-label="Stern umschalten"
+                                        >
+                                          <Star
+                                            className="h-3.5 w-3.5"
+                                            fill={todo.is_starred ? 'currentColor' : 'none'}
+                                          />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            markRecentlyMoved(todo.id);
+                                            void onUpdateTodoFields(todo.id, {
+                                              priority: nextTodoPriority(todo.priority),
+                                            });
+                                          }}
+                                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                            getPriorityMeta(todo.priority).className
+                                          }`}
+                                          title="Priorität wechseln (Niedrig → Mittel → Hoch)"
+                                        >
+                                          {getPriorityMeta(todo.priority).shortLabel}
+                                        </button>
+                                      </>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setAssignPickerTodoId(
+                                          pickerOpen ? null : `pop::${todo.id}`
+                                        )
+                                      }
+                                      className={`shrink-0 rounded p-1 ${
+                                        isRecent
+                                          ? 'text-slate-500 hover:bg-white/70 hover:text-slate-900'
+                                          : 'opacity-65 hover:bg-black/10 hover:opacity-100'
+                                      }`}
+                                      title="Anderem Termin / Untertermin zuweisen"
+                                      aria-label="Zuweisen"
+                                    >
+                                      <ArrowRightLeft className="h-3.5 w-3.5" />
+                                    </button>
                                   </div>
 
                                   {pickerOpen && (

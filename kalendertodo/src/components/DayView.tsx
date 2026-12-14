@@ -323,6 +323,59 @@ export const DayView: React.FC<DayViewProps> = ({
   const suppressEventClickTimerRef = useRef<number | null>(null);
   const mobileBackdropDownRef = useRef(false);
   const dismissTapRef = useRef<{x: number; y: number; timerId: number} | null>(null);
+  const todoTitleLongPressRef = useRef<{
+    timerId: number;
+    startX: number;
+    startY: number;
+    todoId: string;
+  } | null>(null);
+  const suppressTodoExpandIdRef = useRef<string | null>(null);
+
+  const clearTodoTitleLongPress = useCallback(() => {
+    if (todoTitleLongPressRef.current) {
+      window.clearTimeout(todoTitleLongPressRef.current.timerId);
+      todoTitleLongPressRef.current = null;
+    }
+  }, []);
+
+  const startTodoTitleLongPress = useCallback(
+    (e: React.PointerEvent, todo: TodoItem) => {
+      if (e.button !== 0) return;
+      clearTodoTitleLongPress();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const timerId = window.setTimeout(() => {
+        todoTitleLongPressRef.current = null;
+        suppressTodoExpandIdRef.current = todo.id;
+        window.setTimeout(() => {
+          if (suppressTodoExpandIdRef.current === todo.id) {
+            suppressTodoExpandIdRef.current = null;
+          }
+        }, 450);
+        try {
+          navigator.vibrate?.(15);
+        } catch {
+          // ignore
+        }
+        setEditingTodoId(todo.id);
+        setEditingTodoTitle(todo.title);
+      }, 450);
+      todoTitleLongPressRef.current = {timerId, startX, startY, todoId: todo.id};
+    },
+    [clearTodoTitleLongPress]
+  );
+
+  const moveTodoTitleLongPress = useCallback(
+    (e: React.PointerEvent) => {
+      const active = todoTitleLongPressRef.current;
+      if (!active) return;
+      if (Math.hypot(e.clientX - active.startX, e.clientY - active.startY) > 8) {
+        clearTodoTitleLongPress();
+      }
+    },
+    [clearTodoTitleLongPress]
+  );
+
   const triggerSuppressEventClick = useCallback(() => {
     suppressNextEventClickRef.current = true;
     if (suppressEventClickTimerRef.current) {
@@ -366,8 +419,9 @@ export const DayView: React.FC<DayViewProps> = ({
         window.clearTimeout(dismissTapRef.current.timerId);
         dismissTapRef.current = null;
       }
+      clearTodoTitleLongPress();
     };
-  }, []);
+  }, [clearTodoTitleLongPress]);
 
   useEffect(() => {
     if (!highlightedLooseTodoId) return;
@@ -1857,14 +1911,29 @@ export const DayView: React.FC<DayViewProps> = ({
                         />
                       ) : (
                         <div
-                          onClick={() => toggleTodoExpand(todo.id)}
+                          onClick={() => {
+                            if (suppressTodoExpandIdRef.current === todo.id) {
+                              suppressTodoExpandIdRef.current = null;
+                              return;
+                            }
+                            toggleTodoExpand(todo.id);
+                          }}
+                          onPointerDown={(e) => startTodoTitleLongPress(e, todo)}
+                          onPointerMove={moveTodoTitleLongPress}
+                          onPointerUp={clearTodoTitleLongPress}
+                          onPointerCancel={clearTodoTitleLongPress}
+                          onContextMenu={(e) => {
+                            if (suppressTodoExpandIdRef.current === todo.id) {
+                              e.preventDefault();
+                            }
+                          }}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             setEditingTodoId(todo.id);
                             setEditingTodoTitle(todo.title);
                           }}
-                          className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left"
-                          title="Klicken: Unteraufgaben · Doppelklick: Umbenennen"
+                          className="flex min-w-0 cursor-pointer select-none items-center gap-1.5 text-left sm:select-auto"
+                          title="Klicken: Unteraufgaben · Gedrückt halten oder Doppelklick: Umbenennen"
                         >
                           <span className={done ? 'text-slate-400 line-through' : 'text-slate-800'}>
                             {todo.title}
@@ -3504,6 +3573,7 @@ export const DayView: React.FC<DayViewProps> = ({
                       data-todo-card="true"
                       draggable={!done}
                       onDragStart={(e) => {
+                        clearTodoTitleLongPress();
                         setDraggingTodoId(todo.id);
                         e.dataTransfer.setData('text/plain', todo.id);
                         e.dataTransfer.effectAllowed = 'move';
@@ -3589,8 +3659,9 @@ export const DayView: React.FC<DayViewProps> = ({
                             : 'shadow-2xs'
                       }`}
                     >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <div className="space-y-1.5">
+                      {/* Row 1: Full-width Title (wraps cleanly above buttons) */}
+                      <div className="flex items-start gap-2">
                         {!done && <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-35" />}
                         <button
                           type="button"
@@ -3605,7 +3676,7 @@ export const DayView: React.FC<DayViewProps> = ({
                           {done && <Check className="h-3 w-3" />}
                         </button>
 
-                        {/* Clicking card body expands/collapses subtasks; double-clicking title renames */}
+                        {/* Clicking title opens/collapses subtasks; long-press or double-click renames */}
                         {editingTodoId === todo.id ? (
                           <div className="min-w-0 flex-1" onClick={(e) => e.stopPropagation()}>
                             <input
@@ -3637,133 +3708,152 @@ export const DayView: React.FC<DayViewProps> = ({
                           </div>
                         ) : (
                           <div
-                            onClick={() => toggleTodoExpand(todo.id)}
+                            onClick={() => {
+                              if (suppressTodoExpandIdRef.current === todo.id) {
+                                suppressTodoExpandIdRef.current = null;
+                                return;
+                              }
+                              toggleTodoExpand(todo.id);
+                            }}
+                            onPointerDown={(e) => startTodoTitleLongPress(e, todo)}
+                            onPointerMove={moveTodoTitleLongPress}
+                            onPointerUp={clearTodoTitleLongPress}
+                            onPointerCancel={clearTodoTitleLongPress}
+                            onContextMenu={(e) => {
+                              if (suppressTodoExpandIdRef.current === todo.id) {
+                                e.preventDefault();
+                              }
+                            }}
                             onDoubleClick={(e) => {
                               e.stopPropagation();
                               setEditingTodoId(todo.id);
                               setEditingTodoTitle(todo.title);
                             }}
-                            className="min-w-0 flex-1 cursor-pointer text-left"
-                            title="Klicken: Unteraufgaben · Doppelklick: Umbenennen"
+                            className="min-w-0 flex-1 cursor-pointer select-none text-left sm:select-auto"
+                            title="Klicken: Unteraufgaben · Gedrückt halten oder Doppelklick: Umbenennen"
                           >
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-start gap-1.5">
                               <span
-                                className={`text-xs font-medium leading-snug ${
+                                className={`min-w-0 flex-1 break-words text-xs font-medium leading-snug ${
                                   done ? 'line-through opacity-55' : ''
                                 }`}
                               >
                                 {todo.title}
                               </span>
                               {isExpanded ? (
-                                <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                                <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-60" />
                               ) : (
-                                <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-45" />
-                              )}
-                            </div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] opacity-80">
-                              <span className="truncate">{occ.title}</span>
-                              {subTitle && <span className="truncate">· {subTitle}</span>}
-                              {prioMeta.shortLabel && (
-                                <span className="font-semibold">
-                                  · Prio: {prioMeta.shortLabel}
-                                </span>
-                              )}
-                              {subtasks.length > 0 && (
-                                <span className="font-mono-tabular inline-flex items-center gap-0.5 font-semibold">
-                                  · <ListChecks className="inline h-3 w-3" /> {doneSubCount} von{' '}
-                                  {subtasks.length} abgeschlossen
-                                </span>
+                                <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-45" />
                               )}
                             </div>
                           </div>
                         )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void onUpdateTodoFields(todo.id, {is_starred: !todo.is_starred})
-                          }
-                          className={`rounded p-1 transition-colors ${
-                            todo.is_starred
-                              ? 'text-amber-500 hover:bg-amber-500/15'
-                              : 'opacity-45 hover:bg-black/10 hover:text-amber-500 hover:opacity-100'
-                          }`}
-                          title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
-                          aria-label="Stern umschalten"
-                        >
-                          <Star
-                            className="h-3.5 w-3.5"
-                            fill={todo.is_starred ? 'currentColor' : 'none'}
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void cycleTodoPriority(todo)}
-                          className="rounded px-1.5 py-0.5 text-[10px] font-semibold opacity-75 hover:bg-black/10 hover:opacity-100"
-                          title="Priorität wechseln (Niedrig → Mittel → Hoch)"
-                        >
-                          {prioMeta.shortLabel}
-                        </button>
+                      {/* Row 2: Metadata + Action Buttons on new row below title */}
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pl-6">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[10px] opacity-80">
+                          <span className="truncate">{occ.title}</span>
+                          {subTitle && <span className="truncate">· {subTitle}</span>}
+                          {prioMeta.shortLabel && (
+                            <span className="font-semibold">
+                              · Prio: {prioMeta.shortLabel}
+                            </span>
+                          )}
+                          {subtasks.length > 0 && (
+                            <span className="font-mono-tabular inline-flex items-center gap-0.5 font-semibold">
+                              · <ListChecks className="inline h-3 w-3" /> {doneSubCount} von{' '}
+                              {subtasks.length} abgeschlossen
+                            </span>
+                          )}
+                        </div>
 
-                        {!done && openTodos.length > 1 && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={idxInSubset === 0}
-                              onClick={() =>
-                                void moveTodoWithinEvent(openTodos, doneTodos, todo.id, -1)
-                              }
-                              className="rounded p-1 opacity-65 hover:bg-black/10 hover:opacity-100 disabled:opacity-20"
-                              title="Nach oben verschieben"
-                            >
-                              <ArrowUp className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idxInSubset === openTodos.length - 1}
-                              onClick={() =>
-                                void moveTodoWithinEvent(openTodos, doneTodos, todo.id, 1)
-                              }
-                              className="rounded p-1 opacity-65 hover:bg-black/10 hover:opacity-100 disabled:opacity-20"
-                              title="Nach unten verschieben"
-                            >
-                              <ArrowDown className="h-3 w-3" />
-                            </button>
-                          </>
-                        )}
+                        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onUpdateTodoFields(todo.id, {is_starred: !todo.is_starred})
+                            }
+                            className={`rounded p-1 transition-colors ${
+                              todo.is_starred
+                                ? 'text-amber-500 hover:bg-amber-500/15'
+                                : 'opacity-45 hover:bg-black/10 hover:text-amber-500 hover:opacity-100'
+                            }`}
+                            title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                            aria-label="Stern umschalten"
+                          >
+                            <Star
+                              className="h-3.5 w-3.5"
+                              fill={todo.is_starred ? 'currentColor' : 'none'}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void cycleTodoPriority(todo)}
+                            className="rounded px-1.5 py-0.5 text-[10px] font-semibold opacity-75 hover:bg-black/10 hover:opacity-100"
+                            title="Priorität wechseln (Niedrig → Mittel → Hoch)"
+                          >
+                            {prioMeta.shortLabel}
+                          </button>
 
-                        <button
-                          type="button"
-                          data-day-popover-trigger="true"
-                          onClick={() =>
-                            setAssignPopoverTodoId((prev) =>
-                              prev === todo.id ? null : todo.id
-                            )
-                          }
-                          className="rounded p-1 opacity-65 hover:bg-black/10 hover:opacity-100"
-                          title="Termin oder Untertermin zuweisen"
-                          aria-label="Zuweisen"
-                        >
-                          <ArrowRightLeft className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteTodo(todo.id)}
-                          className="rounded p-1 opacity-65 hover:bg-red-500/15 hover:text-red-700 hover:opacity-100"
-                          title="To-Do direkt löschen"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleCollapseItem(todo.id)}
-                          className="rounded p-1 opacity-60 hover:bg-black/10 hover:opacity-100"
-                          title="Ausblenden (Reiter)"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
+                          {!done && openTodos.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idxInSubset === 0}
+                                onClick={() =>
+                                  void moveTodoWithinEvent(openTodos, doneTodos, todo.id, -1)
+                                }
+                                className="rounded p-1 opacity-65 hover:bg-black/10 hover:opacity-100 disabled:opacity-20"
+                                title="Nach oben verschieben"
+                              >
+                                <ArrowUp className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idxInSubset === openTodos.length - 1}
+                                onClick={() =>
+                                  void moveTodoWithinEvent(openTodos, doneTodos, todo.id, 1)
+                                }
+                                className="rounded p-1 opacity-65 hover:bg-black/10 hover:opacity-100 disabled:opacity-20"
+                                title="Nach unten verschieben"
+                              >
+                                <ArrowDown className="h-3 w-3" />
+                              </button>
+                            </>
+                          )}
+
+                          <button
+                            type="button"
+                            data-day-popover-trigger="true"
+                            onClick={() =>
+                              setAssignPopoverTodoId((prev) =>
+                                prev === todo.id ? null : todo.id
+                              )
+                            }
+                            className="rounded p-1 opacity-65 hover:bg-black/10 hover:opacity-100"
+                            title="Termin oder Untertermin zuweisen"
+                            aria-label="Zuweisen"
+                          >
+                            <ArrowRightLeft className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteTodo(todo.id)}
+                            className="rounded p-1 opacity-65 hover:bg-red-500/15 hover:text-red-700 hover:opacity-100"
+                            title="To-Do direkt löschen"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleCollapseItem(todo.id)}
+                            className="rounded p-1 opacity-60 hover:bg-black/10 hover:opacity-100"
+                            title="Ausblenden (Reiter)"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -4119,8 +4209,9 @@ export const DayView: React.FC<DayViewProps> = ({
                       isRecent ? 'ring-2 ring-blue-500 ring-offset-1 shadow-md' : ''
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                    <div className="space-y-1.5">
+                      {/* Row 1: Full-width Title (wraps cleanly above buttons) */}
+                      <div className="flex items-start gap-2.5">
                         <button
                           type="button"
                           onClick={() => onToggleTodo(todo.id, selectedDate)}
@@ -4162,116 +4253,143 @@ export const DayView: React.FC<DayViewProps> = ({
                           />
                         ) : (
                           <div
-                            onClick={() => toggleTodoExpand(todo.id)}
+                            onClick={() => {
+                              if (suppressTodoExpandIdRef.current === todo.id) {
+                                suppressTodoExpandIdRef.current = null;
+                                return;
+                              }
+                              toggleTodoExpand(todo.id);
+                            }}
+                            onPointerDown={(e) => startTodoTitleLongPress(e, todo)}
+                            onPointerMove={moveTodoTitleLongPress}
+                            onPointerUp={clearTodoTitleLongPress}
+                            onPointerCancel={clearTodoTitleLongPress}
+                            onContextMenu={(e) => {
+                              if (suppressTodoExpandIdRef.current === todo.id) {
+                                e.preventDefault();
+                              }
+                            }}
                             onDoubleClick={(e) => {
                               e.stopPropagation();
                               setEditingTodoId(todo.id);
                               setEditingTodoTitle(todo.title);
                             }}
-                            className="min-w-0 flex-1 cursor-pointer text-left"
+                            className="min-w-0 flex-1 cursor-pointer select-none text-left sm:select-auto"
+                            title="Klicken: Unteraufgaben · Gedrückt halten: Umbenennen"
                           >
-                            <div
-                              className={`text-sm font-medium ${
-                                done ? 'line-through opacity-55' : ''
-                              }`}
-                            >
-                              {todo.title}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] opacity-75">
-                              {sub && <span>Unterbereich: {sub.title}</span>}
-                              {prio.shortLabel && <span>· Prio: {prio.shortLabel}</span>}
-                              {subtasks.length > 0 && (
-                                <span className="font-mono-tabular font-semibold">
-                                  · {doneSub} von {subtasks.length} abgeschlossen
-                                </span>
+                            <div className="flex items-start gap-1.5">
+                              <span
+                                className={`min-w-0 flex-1 break-words text-sm font-medium leading-snug ${
+                                  done ? 'line-through opacity-55' : ''
+                                }`}
+                              >
+                                {todo.title}
+                              </span>
+                              {expandedTodoIds.has(todo.id) ? (
+                                <ChevronDown className="mt-1 h-3.5 w-3.5 shrink-0 opacity-60" />
+                              ) : (
+                                <ChevronRight className="mt-1 h-3.5 w-3.5 shrink-0 opacity-45" />
                               )}
                             </div>
                           </div>
                         )}
                       </div>
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void onUpdateTodoFields(todo.id, {is_starred: !todo.is_starred})
-                          }
-                          className={`rounded p-1 transition-colors ${
-                            todo.is_starred
-                              ? 'text-amber-500 hover:bg-amber-500/15'
-                              : 'opacity-45 hover:bg-black/10 hover:text-amber-500 hover:opacity-100'
-                          }`}
-                          title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
-                          aria-label="Stern umschalten"
-                        >
-                          <Star
-                            className="h-3.5 w-3.5"
-                            fill={todo.is_starred ? 'currentColor' : 'none'}
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void cycleTodoPriority(todo)}
-                          className="rounded px-1.5 py-1 text-[10px] font-semibold opacity-75 hover:bg-black/10"
-                          title="Priorität wechseln (Niedrig → Mittel → Hoch)"
-                        >
-                          {prio.shortLabel}
-                        </button>
-                        {!done && openMobileTodos.length > 1 && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={tIdx === 0}
-                              onClick={() =>
-                                void moveTodoWithinEvent(
-                                  openMobileTodos,
-                                  doneMobileTodos,
-                                  todo.id,
-                                  -1
-                                )
-                              }
-                              className="rounded p-1 opacity-70 disabled:opacity-20"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={tIdx === openMobileTodos.length - 1}
-                              onClick={() =>
-                                void moveTodoWithinEvent(
-                                  openMobileTodos,
-                                  doneMobileTodos,
-                                  todo.id,
-                                  1
-                                )
-                              }
-                              className="rounded p-1 opacity-70 disabled:opacity-20"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          data-day-popover-trigger="true"
-                          onClick={() =>
-                            setAssignPopoverTodoId((prev) =>
-                              prev === todo.id ? null : todo.id
-                            )
-                          }
-                          className="shrink-0 rounded-lg p-1.5 opacity-70 hover:bg-black/10 hover:opacity-100"
-                          title="Termin oder Untertermin zuweisen"
-                          aria-label="Zuweisen"
-                        >
-                          <ArrowRightLeft className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteTodo(todo.id)}
-                          className="shrink-0 rounded-lg p-1.5 opacity-70 hover:bg-red-500/15 hover:text-red-700"
-                          title="To-Do direkt löschen"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+
+                      {/* Row 2: Metadata + Action Buttons on new row below title */}
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pl-7">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] opacity-75">
+                          {sub && <span>Unterbereich: {sub.title}</span>}
+                          {prio.shortLabel && <span>Prio: {prio.shortLabel}</span>}
+                          {subtasks.length > 0 && (
+                            <span className="font-mono-tabular font-semibold">
+                              · {doneSub} von {subtasks.length} abgeschlossen
+                            </span>
+                          )}
+                        </div>
+                        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onUpdateTodoFields(todo.id, {is_starred: !todo.is_starred})
+                            }
+                            className={`rounded p-1 transition-colors ${
+                              todo.is_starred
+                                ? 'text-amber-500 hover:bg-amber-500/15'
+                                : 'opacity-45 hover:bg-black/10 hover:text-amber-500 hover:opacity-100'
+                            }`}
+                            title={todo.is_starred ? 'Stern entfernen' : 'Mit Stern markieren'}
+                            aria-label="Stern umschalten"
+                          >
+                            <Star
+                              className="h-3.5 w-3.5"
+                              fill={todo.is_starred ? 'currentColor' : 'none'}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void cycleTodoPriority(todo)}
+                            className="rounded px-1.5 py-1 text-[10px] font-semibold opacity-75 hover:bg-black/10"
+                            title="Priorität wechseln (Niedrig → Mittel → Hoch)"
+                          >
+                            {prio.shortLabel}
+                          </button>
+                          {!done && openMobileTodos.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={tIdx === 0}
+                                onClick={() =>
+                                  void moveTodoWithinEvent(
+                                    openMobileTodos,
+                                    doneMobileTodos,
+                                    todo.id,
+                                    -1
+                                  )
+                                }
+                                className="rounded p-1 opacity-70 disabled:opacity-20"
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={tIdx === openMobileTodos.length - 1}
+                                onClick={() =>
+                                  void moveTodoWithinEvent(
+                                    openMobileTodos,
+                                    doneMobileTodos,
+                                    todo.id,
+                                    1
+                                  )
+                                }
+                                className="rounded p-1 opacity-70 disabled:opacity-20"
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            data-day-popover-trigger="true"
+                            onClick={() =>
+                              setAssignPopoverTodoId((prev) =>
+                                prev === todo.id ? null : todo.id
+                              )
+                            }
+                            className="shrink-0 rounded-lg p-1.5 opacity-70 hover:bg-black/10 hover:opacity-100"
+                            title="Termin oder Untertermin zuweisen"
+                            aria-label="Zuweisen"
+                          >
+                            <ArrowRightLeft className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteTodo(todo.id)}
+                            className="shrink-0 rounded-lg p-1.5 opacity-70 hover:bg-red-500/15 hover:text-red-700"
+                            title="To-Do direkt löschen"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                     {renderSubtasksSection(todo, isRecurringContext)}
