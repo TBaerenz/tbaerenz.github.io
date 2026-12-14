@@ -570,6 +570,7 @@ export default function App() {
                 onCreateEventTodo={planner.createEventTodo}
                 onReassignTodo={planner.reassignTodo}
                 onUpdateTodoFields={planner.updateTodoFields}
+                onDeleteTodo={planner.deleteTodo}
                 onOpenLooseTodoRecurrence={(todo) => {
                   setEditingLooseTodo(todo);
                   setLooseTodoRule(todo.recurrence_rule);

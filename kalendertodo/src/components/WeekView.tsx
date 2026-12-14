@@ -119,6 +119,7 @@ interface WeekViewProps {
       priority?: TodoPriority;
     }
   ) => Promise<void>;
+  onDeleteTodo?: (todoId: string) => Promise<void>;
   onOpenLooseTodoRecurrence?: (todo: TodoItem) => void;
   onOpenAttachment: (att: AttachmentItem) => void;
   getOccurrencesForDate?: (dateStr: string) => EventOccurrence[];
@@ -201,6 +202,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   onCreateEventTodo,
   onReassignTodo,
   onUpdateTodoFields,
+  onDeleteTodo,
   onOpenLooseTodoRecurrence,
   onOpenAttachment,
   getOccurrencesForDate,
@@ -1915,6 +1917,24 @@ export const WeekView: React.FC<WeekViewProps> = ({
                                 >
                                   <ArrowRightLeft className="h-3 w-3" />
                                 </button>
+
+                                {onDeleteTodo && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setAssignPickerTodoId((prev) =>
+                                        prev === `loose::${todo.id}` ? null : prev
+                                      );
+                                      void onDeleteTodo(todo.id);
+                                    }}
+                                    className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                    title="To-Do löschen"
+                                    aria-label="To-Do löschen"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                )}
                               </div>
                             </div>
 
