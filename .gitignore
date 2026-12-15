@@ -1,4 +1,5 @@
 node_modules/
 _site/
+bun.lock
 .DS_Store
 *.log
