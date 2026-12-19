@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Didaktische Web-Projekte – Geschichte &amp; Informatik</title>
+  <title>Schul-Hub – Didaktisch aufbereitete, DSGVO konforme Web Projekte</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <style>
     /* Farbvariablen für helles und dunkles Farbschema */
     :root {
@@ -14,10 +15,6 @@
       --accent: #0f52ba;
       --accent-hover: #0a3d8f;
       --accent-soft: #e0ecff;
-      --uni-bg: #ede9fe;
-      --uni-text: #5b21b6;
-      --schule-bg: #dcfce7;
-      --schule-text: #166534;
       --border: #dbe2ea;
     }
 
@@ -30,10 +27,6 @@
         --accent: #3b82f6;
         --accent-hover: #60a5fa;
         --accent-soft: #1e3a8a;
-        --uni-bg: #3b0764;
-        --uni-text: #e9d5ff;
-        --schule-bg: #064e3b;
-        --schule-text: #a7f3d0;
         --border: #334155;
       }
     }
@@ -45,175 +38,155 @@
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       background-color: var(--bg);
       color: var(--text);
-      line-height: 1.6;
-      padding: 2.5rem 1rem 4rem;
+      line-height: 1.5;
+      padding: 2rem 1rem 3.5rem;
     }
 
     .container {
-      max-width: 1100px;
+      max-width: 1120px;
       margin: 0 auto;
     }
 
     header {
       text-align: center;
-      max-width: 720px;
-      margin: 0 auto 2.5rem;
+      max-width: 680px;
+      margin: 0 auto 1.75rem;
     }
 
     header h1 {
-      font-size: clamp(1.75rem, 3vw, 2.3rem);
-      margin-bottom: 0.6rem;
+      font-size: clamp(1.5rem, 2.6vw, 2rem);
+      margin-bottom: 0.45rem;
       letter-spacing: -0.02em;
     }
 
     header p {
       color: var(--text-muted);
-      font-size: 1.05rem;
+      font-size: 0.96rem;
     }
 
-    /* Steuerleiste für Bereichsfilter, Fachauswahl und Volltextsuche */
+    /* Kompakte Steuerleiste */
     .controls {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 1.25rem;
+      border-radius: 10px;
+      padding: 0.75rem 0.9rem;
       margin-bottom: 2rem;
       display: flex;
       flex-wrap: wrap;
-      gap: 1rem;
+      gap: 0.65rem;
       align-items: center;
       justify-content: space-between;
     }
 
-    .filter-group {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-      align-items: center;
-    }
-
-    .filter-btn {
-      background: transparent;
-      color: var(--text);
-      border: 1px solid var(--border);
-      padding: 0.45rem 0.95rem;
-      border-radius: 999px;
-      cursor: pointer;
-      font-size: 0.9rem;
-      font-weight: 500;
-      transition: all 0.15s ease;
-    }
-
-    .filter-btn:hover { border-color: var(--accent); }
-    .filter-btn.active {
-      background: var(--accent);
-      color: #fff;
-      border-color: var(--accent);
-    }
-
-    .search-select-group {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.75rem;
-      flex: 1;
-      justify-content: flex-end;
-      min-width: 240px;
-    }
-
     input[type="search"], select {
-      padding: 0.5rem 0.85rem;
-      border-radius: 8px;
+      padding: 0.45rem 0.75rem;
+      border-radius: 7px;
       border: 1px solid var(--border);
       background: var(--bg);
       color: var(--text);
-      font-size: 0.92rem;
+      font-size: 0.86rem;
       font-family: inherit;
     }
 
     input[type="search"] {
       flex: 1;
-      min-width: 180px;
-      max-width: 280px;
+      min-width: 200px;
     }
 
-    /* Projektkarten-Raster */
+    /* Abschnitte / Kategorien */
+    .sections-wrapper {
+      display: flex;
+      flex-direction: column;
+      gap: 2.25rem;
+    }
+
+    .category-section {
+      display: flex;
+      flex-direction: column;
+      gap: 0.9rem;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-bottom: 0.45rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-header h2 {
+      font-size: 1.15rem;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+
+    .section-count {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    /* Kompaktes Projektkarten-Raster */
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
-      gap: 1.5rem;
+      grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+      gap: 1rem;
     }
 
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 1.5rem;
+      border-radius: 10px;
+      padding: 1rem 1.05rem;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      transition: transform 0.2s, box-shadow 0.2s;
+      gap: 0.85rem;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
     }
 
     .card:hover {
-      transform: translateY(-3px);
-      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.07);
+      transform: translateY(-2px);
+      border-color: var(--accent);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.06);
     }
 
     .badges {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.4rem;
-      margin-bottom: 0.85rem;
+      gap: 0.3rem;
+      margin-bottom: 0.55rem;
     }
 
     .badge {
-      font-size: 0.75rem;
+      font-size: 0.7rem;
       font-weight: 600;
-      padding: 0.2rem 0.6rem;
-      border-radius: 6px;
+      padding: 0.15rem 0.45rem;
+      border-radius: 5px;
     }
 
-    .badge-schule { background: var(--schule-bg); color: var(--schule-text); }
-    .badge-uni { background: var(--uni-bg); color: var(--uni-text); }
     .badge-fach { background: var(--accent-soft); color: var(--accent); }
     .badge-niveau {
       border: 1px solid var(--border);
       color: var(--text-muted);
     }
 
-    .card h2 {
-      font-size: 1.25rem;
-      margin-bottom: 0.5rem;
+    .card h3 {
+      font-size: 1.02rem;
+      margin-bottom: 0.3rem;
       line-height: 1.3;
     }
 
     .card .desc {
       color: var(--text-muted);
-      font-size: 0.94rem;
-      margin-bottom: 0.9rem;
-    }
-
-    .lernziel {
-      font-size: 0.88rem;
-      background: var(--bg);
-      border-left: 3px solid var(--accent);
-      padding: 0.55rem 0.75rem;
-      border-radius: 0 6px 6px 0;
-      margin-bottom: 1.25rem;
-    }
-
-    .lernziel strong {
-      display: block;
-      font-size: 0.78rem;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
-      color: var(--accent);
-      margin-bottom: 0.15rem;
+      font-size: 0.84rem;
+      line-height: 1.45;
     }
 
     .card-actions {
       display: flex;
-      gap: 0.6rem;
+      gap: 0.45rem;
       flex-wrap: wrap;
     }
 
@@ -221,11 +194,11 @@
       flex: 1;
       text-align: center;
       text-decoration: none;
-      padding: 0.6rem 1rem;
-      border-radius: 8px;
+      padding: 0.45rem 0.75rem;
+      border-radius: 7px;
       font-weight: 500;
-      font-size: 0.92rem;
-      transition: background 0.15s;
+      font-size: 0.83rem;
+      transition: background 0.15s ease;
     }
 
     .btn-primary {
@@ -242,189 +215,230 @@
     }
     .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
 
-    .empty-state {
-      grid-column: 1 / -1;
+    .section-empty {
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+      padding: 1.25rem 1rem;
       text-align: center;
-      padding: 3rem 1rem;
       color: var(--text-muted);
+      font-size: 0.88rem;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 2.5rem 1rem;
+      color: var(--text-muted);
+      font-size: 0.92rem;
     }
   </style>
 </head>
 <body>
   <div class="container">
     <header>
-      <h1>Didaktische Web-Projekte</h1>
-      <p>
-        Eine Sammlung von didaktisch aufbereiteten Web-Projekten für Universität und Schule
-        in den Fächern Geschichte und Informatik.
-      </p>
+      <h1>Schul-Hub</h1>
+      <p>didaktisch aufbereitete, DSGVO konforme Web Projekte</p>
     </header>
 
     <section class="controls" aria-label="Projekte filtern und durchsuchen">
-      <div class="filter-group" id="bereich-filters">
-        <button class="filter-btn active" data-bereich="Alle">Alle Bereiche</button>
-        <button class="filter-btn" data-bereich="Schule">Schule</button>
-        <button class="filter-btn" data-bereich="Uni">Universität</button>
-      </div>
-
-      <div class="search-select-group">
-        <!-- Statische Fachauswahl beschränkt auf Geschichte und Informatik -->
-        <select id="fach-select" aria-label="Nach Fach filtern">
-          <option value="Alle">Alle Fächer</option>
-          <option value="Geschichte">Geschichte</option>
-          <option value="Informatik">Informatik</option>
-        </select>
-        <input type="search" id="search-input" placeholder="Thema oder Stichwort suchen..." aria-label="Projekte durchsuchen" />
-      </div>
+      <input type="search" id="search-input" placeholder="Thema oder Stichwort suchen..." aria-label="Projekte durchsuchen" />
+      <!-- Statische Fachauswahl beschränkt auf Geschichte und Informatik -->
+      <select id="fach-select" aria-label="Nach Fach filtern">
+        <option value="Alle">Alle Fächer</option>
+        <option value="Geschichte">Geschichte</option>
+        <option value="Informatik">Informatik</option>
+      </select>
     </section>
 
-    <main class="grid" id="project-grid"></main>
+    <main class="sections-wrapper" id="project-sections"></main>
   </div>
 
   <script>
     /**
-     * Datenbasis der didaktischen Web-Projekte.
+     * Kategorien in der gewünschten Darstellungsreihenfolge.
+     */
+    const kategorien = [
+      {
+        id: "werkzeuge",
+        titel: "Werkzeuge",
+        leerText: "Aktuell sind keine allgemeinen Werkzeuge vorhanden."
+      },
+      {
+        id: "informatik",
+        titel: "Informatische Werkzeuge / Entwicklungsumgebungen",
+        leerText: "Aktuell sind keine informatischen Werkzeuge vorhanden."
+      },
+      {
+        id: "geschichte",
+        titel: "Geschichtliche Werkzeuge",
+        leerText: "Aktuell noch keine geschichtlichen Werkzeuge vorhanden."
+      }
+    ];
+
+    /**
+     * Datenbasis der Web-Projekte.
      * Konvention für Felder:
-     * - bereich: "Schule" | "Uni"
+     * - kategorie: "werkzeuge" | "informatik" | "geschichte"
      * - fach: "Geschichte" | "Informatik"
      * - pfad: Relativer Pfad mit abschließendem Slash für saubere Direktlinks
      * - materialPfad: Optionaler relativer Pfad zu Begleitmaterial (leer lassen, falls nicht vorhanden)
      */
     const projekte = [
-      {
-        titel: "Struktogramm - Editor",
-        bereich: "Schule",
-        fach: "Informatik",
-        niveau: "Sek I / II",
-        beschreibung: "DSGVO konformer Interaktiver Editor zum Erstellen von Struktogrammen",
-        lernziel: "-",
-        pfad: "./projekte/struktogrammeditor/",
-        materialPfad: ""
-      },
-      {
-        titel: "NXT Web",
-        bereich: "Schule",
-        fach: "Informatik",
-        niveau: "Sek I / II",
-        beschreibung: "DSGVO konforme Web-Umgebung zur Programmierung von NXT-Robotern.",
-        lernziel: "-",
-        pfad: "./nxt-web/",
-        materialPfad: ""
-       /* materialPfad: "./projekte/turing-maschine/aufgabenblatt.pdf"*/
-      },
-      {
-        titel: "Hintergrund-Entferner",
-        bereich: "Schule",
-        fach: "Informatik",
-        niveau: "Alle Stufen",
-        beschreibung: "DSGVO konformes Web-Werkzeug zum schnellen Entfernen von Bildhintergründen.",
-        lernziel: "-",
-        pfad: "./backgroundremover/",
-        materialPfad: ""
-      },
+      /* Werkzeuge */
       {
         titel: "PDF Tools",
-        bereich: "Schule",
+        kategorie: "werkzeuge",
         fach: "Informatik",
         niveau: "Alle Stufen",
-        beschreibung: "DSGVO konformes Web-Werkzeug zum Bearbeiten, Verändern, Kommentieren, ... von PDF-Dateien",
-        lernziel: "-",
+        beschreibung: "DSGVO konformes Web-Werkzeug zum Bearbeiten, Verändern, Kommentieren, ... von PDF-Dateien.",
         pfad: "./pdftools/",
         materialPfad: ""
       },
       {
         titel: "Dateiformat-Konvertierer",
-        bereich: "Schule",
+        kategorie: "werkzeuge",
         fach: "Informatik",
         niveau: "Alle Stufen",
-        beschreibung: "DSGVO konformes Web-Werkzeug zum Konvertieren der gängigen Dateiformate in andere Formate",
-        lernziel: "-",
+        beschreibung: "DSGVO konformes Web-Werkzeug zum Konvertieren der gängigen Dateiformate in andere Formate.",
         pfad: "./converter/",
         materialPfad: ""
       },
       {
-        titel: "KI Training - VisionLab",
-        bereich: "Schule",
+        titel: "Hintergrund-Entferner",
+        kategorie: "werkzeuge",
         fach: "Informatik",
         niveau: "Alle Stufen",
-        beschreibung: "DSGVO konformes Web-Werkzeug zum Training von Klassifizierungs-KIs anhand von Bilddaten",
-        lernziel: "-",
-        pfad: "./converter/",
+        beschreibung: "DSGVO konformes Web-Werkzeug zum schnellen Entfernen von Bildhintergründen.",
+        pfad: "./backgroundremover/",
+        materialPfad: ""
+      },
+
+      /* Informatische Werkzeuge / Entwicklungsumgebungen */
+      {
+        titel: "NXT Web",
+        kategorie: "informatik",
+        fach: "Informatik",
+        niveau: "Sek I / II",
+        beschreibung: "DSGVO konforme Web-Umgebung zur Programmierung von NXT-Robotern.",
+        pfad: "./nxt-web/",
+        materialPfad: ""
+      },
+      {
+        titel: "Struktogramm - Editor",
+        kategorie: "informatik",
+        fach: "Informatik",
+        niveau: "Sek I / II",
+        beschreibung: "DSGVO konformer interaktiver Editor zum Erstellen von Struktogrammen.",
+        pfad: "./projekte/struktogrammeditor/",
+        materialPfad: ""
+      },
+      {
+        titel: "KI Training - VisionLab",
+        kategorie: "informatik",
+        fach: "Informatik",
+        niveau: "Alle Stufen",
+        beschreibung: "DSGVO konformes Web-Werkzeug zum Training von Klassifizierungs-KIs anhand von Bilddaten.",
+        pfad: "./visionlab/",
         materialPfad: ""
       }
     ];
 
     /* Referenzen auf relevante DOM-Elemente */
-    const grid = document.getElementById("project-grid");
-    const bereichButtons = document.querySelectorAll("[data-bereich]");
+    const sectionsContainer = document.getElementById("project-sections");
     const fachSelect = document.getElementById("fach-select");
     const searchInput = document.getElementById("search-input");
 
     /* Aktiver Filterzustand */
-    let aktuellerBereich = "Alle";
     let aktuellesFach = "Alle";
     let suchbegriff = "";
 
-    /* Filterung des Projektarrays und Aktualisierung der Kartenansicht */
+    /* Filterung des Projektarrays und Aktualisierung der Abschnitte */
     function renderProjects() {
-      grid.innerHTML = "";
+      sectionsContainer.innerHTML = "";
+      const query = suchbegriff.toLowerCase().trim();
+      const filterAktiv = aktuellesFach !== "Alle" || query !== "";
 
-      const gefiltert = projekte.filter(p => {
-        const matchBereich = aktuellerBereich === "Alle" || p.bereich === aktuellerBereich;
-        const matchFach = aktuellesFach === "Alle" || p.fach === aktuellesFach;
-        const suchtext = `${p.titel} ${p.fach} ${p.beschreibung} ${p.lernziel} ${p.niveau}`.toLowerCase();
-        const matchSuche = suchtext.includes(suchbegriff.toLowerCase().trim());
-        return matchBereich && matchFach && matchSuche;
-      });
+      let gesamtTreffer = 0;
+      let gerenderteAbschnitte = 0;
 
-      if (gefiltert.length === 0) {
-        grid.innerHTML = `<div class="empty-state">Keine passenden Projekte gefunden. Filter oder Suchbegriff anpassen.</div>`;
-        return;
-      }
+      kategorien.forEach(kat => {
+        const alleInKategorie = projekte.filter(p => p.kategorie === kat.id);
+        const gefiltert = alleInKategorie.filter(p => {
+          const matchFach = aktuellesFach === "Alle" || p.fach === aktuellesFach;
+          const suchtext = `${p.titel} ${p.fach} ${p.beschreibung} ${p.niveau} ${kat.titel}`.toLowerCase();
+          const matchSuche = suchtext.includes(query);
+          return matchFach && matchSuche;
+        });
 
-      gefiltert.forEach(p => {
-        const bereichClass = p.bereich === "Uni" ? "badge-uni" : "badge-schule";
-        const bereichLabel = p.bereich === "Uni" ? "Universität" : "Schule";
+        gesamtTreffer += gefiltert.length;
 
-        const materialButton = p.materialPfad
-          ? `<a href="${p.materialPfad}" class="btn btn-secondary" target="_blank" rel="noopener">Material / PDF</a>`
-          : "";
+        /* Leere Kategorie im Standardzustand immer anzeigen; bei aktiven Filtern nur passende Bereiche */
+        const zeigeLeereKategorie = alleInKategorie.length === 0 && !filterAktiv;
+        const zeigeGeschichteBeiFachfilter = kat.id === "geschichte" && aktuellesFach === "Geschichte" && query === "";
 
-        const card = document.createElement("article");
-        card.className = "card";
-        card.innerHTML = `
-          <div>
-            <div class="badges">
-              <span class="badge ${bereichClass}">${bereichLabel}</span>
-              <span class="badge badge-fach">${p.fach}</span>
-              <span class="badge badge-niveau">${p.niveau}</span>
-            </div>
-            <h2>${p.titel}</h2>
-            <p class="desc">${p.beschreibung}</p>
-            <div class="lernziel">
-              <strong>Didaktischer Fokus / Lernziel</strong>
-              ${p.lernziel}
-            </div>
-          </div>
-          <div class="card-actions">
-            <a href="${p.pfad}" class="btn btn-primary">Anwendung starten &rarr;</a>
-            ${materialButton}
+        if (gefiltert.length === 0 && !zeigeLeereKategorie && !zeigeGeschichteBeiFachfilter) {
+          return;
+        }
+
+        gerenderteAbschnitte++;
+
+        const section = document.createElement("section");
+        section.className = "category-section";
+        section.setAttribute("aria-labelledby", `section-title-${kat.id}`);
+
+        const countLabel = gefiltert.length === 1 ? "1 Eintrag" : `${gefiltert.length} Einträge`;
+        section.innerHTML = `
+          <div class="section-header">
+            <h2 id="section-title-${kat.id}">${kat.titel}</h2>
+            <span class="section-count">${countLabel}</span>
           </div>
         `;
-        grid.appendChild(card);
+
+        if (gefiltert.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "section-empty";
+          empty.textContent = kat.leerText;
+          section.appendChild(empty);
+        } else {
+          const grid = document.createElement("div");
+          grid.className = "grid";
+
+          gefiltert.forEach(p => {
+            const materialButton = p.materialPfad
+              ? `<a href="${p.materialPfad}" class="btn btn-secondary" target="_blank" rel="noopener">Material</a>`
+              : "";
+
+            const card = document.createElement("article");
+            card.className = "card";
+            card.innerHTML = `
+              <div>
+                <div class="badges">
+                  <span class="badge badge-fach">${p.fach}</span>
+                  <span class="badge badge-niveau">${p.niveau}</span>
+                </div>
+                <h3>${p.titel}</h3>
+                <p class="desc">${p.beschreibung}</p>
+              </div>
+              <div class="card-actions">
+                <a href="${p.pfad}" class="btn btn-primary">Starten &rarr;</a>
+                ${materialButton}
+              </div>
+            `;
+            grid.appendChild(card);
+          });
+
+          section.appendChild(grid);
+        }
+
+        sectionsContainer.appendChild(section);
       });
+
+      if (gerenderteAbschnitte === 0 || (gesamtTreffer === 0 && filterAktiv && aktuellesFach !== "Geschichte")) {
+        sectionsContainer.innerHTML = `<div class="empty-state">Keine passenden Projekte gefunden. Filter oder Suchbegriff anpassen.</div>`;
+      }
     }
 
-    /* Event-Listener für Bereichsfilter, Fachauswahl und Sucheingabe */
-    bereichButtons.forEach(btn => {
-      btn.addEventListener("click", () => {
-        bereichButtons.forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        aktuellerBereich = btn.dataset.bereich;
-        renderProjects();
-      });
-    });
-
+    /* Event-Listener für Fachauswahl und Sucheingabe */
     fachSelect.addEventListener("change", (e) => {
       aktuellesFach = e.target.value;
       renderProjects();
@@ -435,7 +449,7 @@
       renderProjects();
     });
 
-    /* Initiale Darstellung aller Projekte beim Seitenaufruf */
+    /* Initiale Darstellung aller Bereiche beim Seitenaufruf */
     renderProjects();
   </script>
 </body>
