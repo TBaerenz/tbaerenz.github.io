@@ -34,7 +34,11 @@
             display: flex; gap: 15px; align-items: center;
             box-shadow: 0 2px 10px rgba(0,0,0,0.2); z-index: 20;
         }
-        .menu-title { font-weight: bold; font-size: 1.2rem; margin-right: 20px; color: #38bdf8; }
+        .menu-title {
+            display: inline-flex; align-items: center; gap: 10px;
+            font-weight: bold; font-size: 1.2rem; margin-right: 20px; color: #38bdf8;
+        }
+        .menu-logo { width: 28px; height: 28px; flex-shrink: 0; border-radius: 6px; }
         .menu-btn {
             background: #374151; border: 1px solid #4b5563; color: white;
             padding: 6px 12px; cursor: pointer; border-radius: 4px; font-size: 0.9rem;
@@ -249,7 +253,7 @@
 <body>
 
     <div id="menu-bar">
-        <div class="menu-title">StruktogrammEditor</div>
+        <div class="menu-title"><img src="./favicon.svg" alt="" class="menu-logo">StruktogrammEditor</div>
         <button class="menu-btn" onclick="newDiagram()">Neu</button>
         <button class="menu-btn" onclick="saveDiagram()">Speichern (JSON)</button>
         <button class="menu-btn" onclick="document.getElementById('file-upload').click()">Laden (JSON)</button>

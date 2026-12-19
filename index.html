@@ -173,9 +173,20 @@
     }
 
     .card h3 {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
       font-size: 1.02rem;
       margin-bottom: 0.3rem;
       line-height: 1.3;
+    }
+
+    .card-icon {
+      width: 1.35rem;
+      height: 1.35rem;
+      flex-shrink: 0;
+      border-radius: 4px;
+      object-fit: contain;
     }
 
     .card .desc {
@@ -292,7 +303,8 @@
         niveau: "Alle Stufen",
         beschreibung: "DSGVO konformes Web-Werkzeug zum Bearbeiten, Verändern, Kommentieren, ... von PDF-Dateien.",
         pfad: "./pdftools/",
-        materialPfad: ""
+        materialPfad: "",
+        icon: "./icons/pdftools.svg"
       },
       {
         titel: "Dateiformat-Konvertierer",
@@ -301,7 +313,8 @@
         niveau: "Alle Stufen",
         beschreibung: "DSGVO konformes Web-Werkzeug zum Konvertieren der gängigen Dateiformate in andere Formate.",
         pfad: "./converter/",
-        materialPfad: ""
+        materialPfad: "",
+        icon: "./icons/converter.svg"
       },
       {
         titel: "Hintergrund-Entferner",
@@ -310,7 +323,8 @@
         niveau: "Alle Stufen",
         beschreibung: "DSGVO konformes Web-Werkzeug zum schnellen Entfernen von Bildhintergründen.",
         pfad: "./backgroundremover/",
-        materialPfad: ""
+        materialPfad: "",
+        icon: "./icons/backgroundremover.svg"
       },
 
       /* Informatische Werkzeuge / Entwicklungsumgebungen */
@@ -321,7 +335,8 @@
         niveau: "Sek I / II",
         beschreibung: "DSGVO konforme Web-Umgebung zur Programmierung von NXT-Robotern.",
         pfad: "./nxt-web/",
-        materialPfad: ""
+        materialPfad: "",
+        icon: "./icons/nxt-web.svg"
       },
       {
         titel: "Struktogramm - Editor",
@@ -330,7 +345,8 @@
         niveau: "Sek I / II",
         beschreibung: "DSGVO konformer interaktiver Editor zum Erstellen von Struktogrammen.",
         pfad: "./projekte/struktogrammeditor/",
-        materialPfad: ""
+        materialPfad: "",
+        icon: "./projekte/struktogrammeditor/favicon.svg"
       },
       {
         titel: "KI Training - VisionLab",
@@ -339,7 +355,8 @@
         niveau: "Alle Stufen",
         beschreibung: "DSGVO konformes Web-Werkzeug zum Training von Klassifizierungs-KIs anhand von Bilddaten.",
         pfad: "./visionlab/",
-        materialPfad: ""
+        materialPfad: "",
+        icon: "./icons/visionlab.svg"
       }
     ];
 
@@ -408,6 +425,10 @@
               ? `<a href="${p.materialPfad}" class="btn btn-secondary" target="_blank" rel="noopener">Material</a>`
               : "";
 
+            const iconHtml = p.icon
+              ? `<img src="${p.icon}" alt="" class="card-icon" />`
+              : "";
+
             const card = document.createElement("article");
             card.className = "card";
             card.innerHTML = `
@@ -416,7 +437,7 @@
                   <span class="badge badge-fach">${p.fach}</span>
                   <span class="badge badge-niveau">${p.niveau}</span>
                 </div>
-                <h3>${p.titel}</h3>
+                <h3>${iconHtml}<span>${p.titel}</span></h3>
                 <p class="desc">${p.beschreibung}</p>
               </div>
               <div class="card-actions">
