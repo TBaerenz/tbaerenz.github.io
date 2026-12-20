@@ -290,7 +290,7 @@
      * Datenbasis der Web-Projekte.
      * Konvention für Felder:
      * - kategorie: "werkzeuge" | "informatik" | "geschichte"
-     * - fach: "Geschichte" | "Informatik"
+     * - fach: "Geschichte" | "Informatik" | "Alle Fächer"
      * - pfad: Relativer Pfad mit abschließendem Slash für saubere Direktlinks
      * - materialPfad: Optionaler relativer Pfad zu Begleitmaterial (leer lassen, falls nicht vorhanden)
      */
@@ -299,7 +299,7 @@
       {
         titel: "PDF Tools",
         kategorie: "werkzeuge",
-        fach: "Informatik",
+        fach: "Alle Fächer",
         niveau: "Alle Stufen",
         beschreibung: "DSGVO konformes Web-Werkzeug zum Bearbeiten, Verändern, Kommentieren, ... von PDF-Dateien.",
         pfad: "./pdftools/",
@@ -309,7 +309,7 @@
       {
         titel: "Dateiformat-Konvertierer",
         kategorie: "werkzeuge",
-        fach: "Informatik",
+        fach: "Alle Fächer",
         niveau: "Alle Stufen",
         beschreibung: "DSGVO konformes Web-Werkzeug zum Konvertieren der gängigen Dateiformate in andere Formate.",
         pfad: "./converter/",
@@ -319,7 +319,7 @@
       {
         titel: "Hintergrund-Entferner",
         kategorie: "werkzeuge",
-        fach: "Informatik",
+        fach: "Alle Fächer",
         niveau: "Alle Stufen",
         beschreibung: "DSGVO konformes Web-Werkzeug zum schnellen Entfernen von Bildhintergründen.",
         pfad: "./backgroundremover/",
@@ -357,6 +357,28 @@
         pfad: "./visionlab/",
         materialPfad: "",
         icon: "./icons/visionlab.svg"
+      },
+
+      /* Geschichtliche Werkzeuge */
+      {
+        titel: "ChronoLog",
+        kategorie: "geschichte",
+        fach: "Geschichte",
+        niveau: "Sek I / II",
+        beschreibung: "DSGVO konformes Werkzeug zum spielerischen Herstellen von Beziehungen zwischen Daten, Fakten und Ereignissen im Geschichtsunterricht.",
+        pfad: "./chronolog/",
+        materialPfad: "",
+        icon: "./icons/chronolog.svg"
+      },
+      {
+        titel: "Planspiel Entnazifizierung",
+        kategorie: "geschichte",
+        fach: "Geschichte",
+        niveau: "Sek I / II",
+        beschreibung: "DSGVO konformer Punktetracker für ein Planspiel zur Entnazifizierung.",
+        pfad: "./planspielentnazifizierung/",
+        materialPfad: "",
+        icon: "./icons/planspielentnazifizierung.svg"
       }
     ];
 
@@ -381,7 +403,10 @@
       kategorien.forEach(kat => {
         const alleInKategorie = projekte.filter(p => p.kategorie === kat.id);
         const gefiltert = alleInKategorie.filter(p => {
-          const matchFach = aktuellesFach === "Alle" || p.fach === aktuellesFach;
+          const matchFach =
+            aktuellesFach === "Alle" ||
+            p.fach === "Alle Fächer" ||
+            p.fach === aktuellesFach;
           const suchtext = `${p.titel} ${p.fach} ${p.beschreibung} ${p.niveau} ${kat.titel}`.toLowerCase();
           const matchSuche = suchtext.includes(query);
           return matchFach && matchSuche;
